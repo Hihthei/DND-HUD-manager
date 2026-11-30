@@ -1,6 +1,7 @@
 //! Dessin d'une scène, partagé entre la régie (`gm = true`) et l'écran joueurs.
+use crate::drawing::{self, Drawing};
 use crate::fog::{self, Zone};
-use crate::model::{Scene, SceneKind};
+use crate::model::{Grid, Scene, SceneKind};
 use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, TextureHandle, Vec2};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -147,6 +148,10 @@ pub fn draw_scene(painter: &egui::Painter, view: View, scene: &Scene, assets: &m
         }
     }
 
+    for d in scene.drawings.iter().filter(|d| gm || !d.hidden) {
+        draw_drawing(painter, view, d);
+    }
+
     if scene.fog.enabled {
         let size = assets.map_size(&ctx, scene);
         let tex = assets.fog(&ctx, scene, size);
@@ -162,6 +167,63 @@ pub fn draw_scene(painter: &egui::Painter, view: View, scene: &Scene, assets: &m
             let center = pts.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2()) / pts.len().max(1) as f32;
             painter.add(Shape::closed_line(pts, Stroke::new(1.5, col)));
             painter.text(center.to_pos2(), egui::Align2::CENTER_CENTER, &z.name, Default::default(), col);
+        }
+    }
+}
+
+fn draw_drawing(painter: &egui::Painter, view: View, d: &Drawing) {
+    let [r, g, b] = d.color;
+    // un dessin masqué n'apparaît qu'en régie, atténué
+    let alpha = if d.hidden { 0.4 } else { 1.0 };
+    let line = Color32::from_rgb(r, g, b).gamma_multiply(alpha);
+    let fill = Color32::from_rgb(r, g, b).gamma_multiply(0.3 * alpha);
+    let stroke = Stroke::new(2.0, line);
+    let pts: Vec<Pos2> = d.shape.outline().into_iter().map(|p| view.to_screen(p)).collect();
+    match d.shape {
+        drawing::Shape::Free(_) => {
+            painter.add(Shape::line(pts, Stroke::new(3.0, line)));
+        }
+        drawing::Shape::Circle { center, radius } => {
+            painter.circle(view.to_screen(center), radius * view.scale, fill, stroke);
+        }
+        _ => {
+            painter.add(Shape::convex_polygon(pts, fill, stroke));
+        }
+    }
+}
+
+/// Éléments éphémères (non sauvegardés) : règle de mesure et ping.
+#[derive(Clone, Default)]
+pub struct Overlay {
+    pub ruler: Option<[[f32; 2]; 2]>,
+    /// Position et âge en secondes.
+    pub ping: Option<([f32; 2], f32)>,
+}
+
+pub const PING_SECONDS: f32 = 2.0;
+const HIGHLIGHT: Color32 = Color32::from_rgb(255, 220, 80);
+
+pub fn draw_overlay(painter: &egui::Painter, view: View, grid: &Grid, o: &Overlay) {
+    if let Some([a, b]) = o.ruler {
+        let (pa, pb) = (view.to_screen(a), view.to_screen(b));
+        painter.line_segment([pa, pb], Stroke::new(3.0, HIGHLIGHT));
+        painter.circle_filled(pa, 4.0, HIGHLIGHT);
+        painter.circle_filled(pb, 4.0, HIGHLIGHT);
+        let cells = grid.cells_between(a, b);
+        let text = format!("{} · {cells} case(s)", drawing::meters(cells * grid.meters_per_cell));
+        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(18.0), Color32::WHITE);
+        let rect = egui::Align2::LEFT_BOTTOM.anchor_size(pb + Vec2::new(12.0, -12.0), galley.size());
+        painter.rect_filled(rect.expand(4.0), 4.0, Color32::from_black_alpha(190));
+        painter.galley(rect.min, galley, Color32::WHITE);
+    }
+    if let Some((p, age)) = o.ping {
+        let c = view.to_screen(p);
+        let cell = grid.px_per_cell * view.scale;
+        // trois ondes qui s'élargissent et s'estompent
+        for k in 0..3 {
+            let t = (age + k as f32 / 3.0).fract();
+            let fade = (1.0 - t) * (1.0 - age / PING_SECONDS).max(0.0);
+            painter.circle_stroke(c, cell * (0.3 + 1.5 * t), Stroke::new(4.0, HIGHLIGHT.gamma_multiply(fade)));
         }
     }
 }

@@ -1,4 +1,5 @@
 //! Données de campagne : sérialisables, sans dépendance à egui.
+use crate::drawing::Drawing;
 use crate::fog::{Fog, Zone};
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +52,8 @@ pub struct Scene {
     pub tokens: Vec<Token>,
     pub zones: Vec<Zone>,
     pub fog: Fog,
+    /// Dessins et gabarits, au-dessus des jetons, sous le brouillard.
+    pub drawings: Vec<Drawing>,
 }
 
 impl Default for Scene {
@@ -70,6 +73,7 @@ impl Scene {
             tokens: Vec::new(),
             zones: Vec::new(),
             fog: Fog::default(),
+            drawings: Vec::new(),
         }
     }
 
@@ -149,6 +153,11 @@ impl Grid {
         let f = |v: f32, o: f32| ((v - o) / c).floor().mul_add(c, o) + c / 2.0;
         [f(p[0], self.offset[0]), f(p[1], self.offset[1])]
     }
+
+    /// Distance en cases selon la règle 5e : une diagonale compte pour une case.
+    pub fn cells_between(&self, a: [f32; 2], b: [f32; 2]) -> f32 {
+        ((b[0] - a[0]).abs().max((b[1] - a[1]).abs()) / self.px_per_cell).round()
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -188,6 +197,7 @@ mod tests {
         let g = Grid { px_per_cell: 50.0, offset: [10.0, 0.0], ..Default::default() };
         assert_eq!(g.snap([12.0, 49.0]), [35.0, 25.0]);
         assert_eq!(g.snap([5.0, 51.0]), [-15.0, 75.0]);
+        assert_eq!(g.cells_between([35.0, 25.0], [185.0, 125.0]), 3.0); // 3 cases en x, 2 en y
     }
 
     #[test]

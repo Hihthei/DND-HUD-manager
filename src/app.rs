@@ -1,7 +1,8 @@
 //! Régie (fenêtre principale) + écran joueurs (2ᵉ fenêtre, même état, rendu filtré).
+use crate::drawing::{Drawing, ShapeKind};
 use crate::fog::{self, Zone};
 use crate::model::{Campaign, Layer, Scene, SceneKind, Token};
-use crate::render::{Assets, View, draw_scene};
+use crate::render::{Assets, Overlay, PING_SECONDS, View, draw_overlay, draw_scene};
 use crate::storage;
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, PointerButton, Pos2, Sense, Shape, Stroke, Vec2};
 use std::path::PathBuf;
@@ -14,6 +15,8 @@ struct Session {
     blackout: bool,
     monitor: usize,
     fullscreen: bool,
+    /// La règle de mesure apparaît aussi chez les joueurs (désactivé : mesurer vers un ennemi masqué le trahirait).
+    ruler_public: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -24,6 +27,12 @@ enum Tool {
     Zone,
     /// Clic sur une zone = la dévoiler / recouvrir ; glisser = pinceau qui dévoile.
     Fog,
+    /// Glisser = mesurer (non sauvegardé).
+    Ruler,
+    /// Glisser = dessin à main levée ou gabarit de sort.
+    Draw,
+    /// Clic = signal visible sur l'écran joueurs.
+    Ping,
 }
 
 /// Vue de la régie : zoom et décalage (non sauvegardés).
@@ -51,6 +60,13 @@ pub struct App {
     draft: Vec<[f32; 2]>,
     /// Rayon du pinceau de brouillard, en cases.
     brush_cells: f32,
+    shape_kind: ShapeKind,
+    draw_color: [u8; 3],
+    /// Dessin en cours de tracé (index dans `Scene::drawings`).
+    drawing: Option<usize>,
+    ruler: Option<[[f32; 2]; 2]>,
+    /// Position et instant (secondes egui) du dernier ping.
+    ping: Option<([f32; 2], f64)>,
     cam: Camera,
     assets: Assets,
     session: Option<Session>,
@@ -73,6 +89,11 @@ impl App {
             tool: Tool::Tokens,
             draft: Vec::new(),
             brush_cells: 1.5,
+            shape_kind: ShapeKind::Circle,
+            draw_color: Drawing::default().color,
+            drawing: None,
+            ruler: None,
+            ping: None,
             cam: Camera { scene: 0, zoom: 1.0, pan: Vec2::ZERO },
             session: None,
             status,
@@ -186,7 +207,7 @@ impl App {
                     self.session = None;
                 }
             } else if ui.button("▶ Lancer la session").clicked() {
-                self.session = Some(Session { frozen: None, blackout: false, monitor: 0, fullscreen: false });
+                self.session = Some(Session { frozen: None, blackout: false, monitor: 0, fullscreen: false, ruler_public: false });
             }
             ui.separator();
             ui.label(&self.status);
@@ -289,6 +310,7 @@ impl App {
         egui::CollapsingHeader::new("Calques").default_open(true).show(ui, |ui| self.layers_ui(ui));
         egui::CollapsingHeader::new("Jetons").default_open(true).show(ui, |ui| self.tokens_ui(ui));
         egui::CollapsingHeader::new("Zones & brouillard").default_open(true).show(ui, |ui| self.fog_ui(ui));
+        egui::CollapsingHeader::new("Dessins").default_open(true).show(ui, |ui| self.drawings_ui(ui));
     }
 
     fn layers_ui(&mut self, ui: &mut egui::Ui) {
@@ -406,11 +428,37 @@ impl App {
         }
     }
 
+    fn drawings_ui(&mut self, ui: &mut egui::Ui) {
+        let scene = &mut self.campaign.scenes[self.selected];
+        ui.label("Visibles des joueurs, sauf case cochée (masqué).");
+        let grid = scene.grid.clone();
+        let mut remove = None;
+        for (i, d) in scene.drawings.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut d.hidden, "").on_hover_text("Masqué pour les joueurs");
+                ui.color_edit_button_srgb(&mut d.color);
+                ui.label(d.shape.label(&grid));
+                if ui.small_button("🗑").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            scene.drawings.remove(i);
+        }
+        if !scene.drawings.is_empty() && ui.button("Tout effacer").clicked() {
+            scene.drawings.clear();
+        }
+    }
+
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.tool, Tool::Tokens, "✋ Jetons");
             ui.selectable_value(&mut self.tool, Tool::Zone, "⬠ Zone");
             ui.selectable_value(&mut self.tool, Tool::Fog, "☁ Brouillard");
+            ui.selectable_value(&mut self.tool, Tool::Ruler, "📏 Règle");
+            ui.selectable_value(&mut self.tool, Tool::Draw, "✏ Dessin");
+            ui.selectable_value(&mut self.tool, Tool::Ping, "📍 Ping");
             ui.separator();
             if ui.button("Ajuster la vue").clicked() {
                 self.cam.zoom = 1.0;
@@ -418,6 +466,26 @@ impl App {
             }
             ui.label(format!("{:.0} % — molette : zoom, clic molette : déplacer", self.cam.zoom * 100.0));
         });
+        match self.tool {
+            Tool::Draw => {
+                ui.horizontal(|ui| {
+                    for k in ShapeKind::ALL {
+                        ui.selectable_value(&mut self.shape_kind, k, k.label());
+                    }
+                    ui.color_edit_button_srgb(&mut self.draw_color);
+                    ui.label("Tailles arrondies à la case.");
+                });
+            }
+            Tool::Ruler => {
+                ui.horizontal(|ui| {
+                    ui.label("Glisser pour mesurer (une diagonale = une case).");
+                    if let Some(s) = &mut self.session {
+                        ui.checkbox(&mut s.ruler_public, "Visible des joueurs");
+                    }
+                });
+            }
+            _ => {}
+        }
     }
 
     fn map_editor(&mut self, ui: &mut egui::Ui) {
@@ -492,6 +560,37 @@ impl App {
                         self.draft.clear();
                     }
                 }
+                Tool::Ruler => {
+                    if let Some(p) = pointer.map(|p| scene.grid.snap(view.to_map(p))) {
+                        if resp.drag_started_by(PointerButton::Primary) {
+                            self.ruler = Some([p, p]);
+                        } else if let Some(r) = &mut self.ruler {
+                            r[1] = p;
+                        }
+                    }
+                    if resp.drag_stopped() {
+                        self.ruler = None;
+                    }
+                }
+                Tool::Draw => {
+                    if let Some(p) = pointer.map(|p| view.to_map(p)) {
+                        if resp.drag_started_by(PointerButton::Primary) {
+                            let shape = crate::drawing::Shape::start(self.shape_kind, p, &scene.grid);
+                            scene.drawings.push(Drawing { shape, color: self.draw_color, hidden: false });
+                            self.drawing = Some(scene.drawings.len() - 1);
+                        } else if let Some(d) = self.drawing.and_then(|i| scene.drawings.get_mut(i)) {
+                            d.shape.drag_to(p, &scene.grid);
+                        }
+                    }
+                    if resp.drag_stopped() {
+                        self.drawing = None;
+                    }
+                }
+                Tool::Ping => {
+                    if let Some(p) = pointer.filter(|_| resp.clicked()) {
+                        self.ping = Some((view.to_map(p), ctx.input(|i| i.time)));
+                    }
+                }
                 Tool::Fog => {
                     if let Some(p) = pointer.filter(|_| resp.clicked()) {
                         if let Some(z) = fog::zone_at(&scene.zones, view.to_map(p)) {
@@ -516,6 +615,13 @@ impl App {
             let r = scene.grid.px_per_cell * t.size * view.scale * 0.5 + 3.0;
             painter.circle_stroke(view.to_screen(t.pos), r, Stroke::new(2.0, Color32::YELLOW));
         }
+        draw_overlay(&painter, view, &scene.grid, &overlay(self.ruler, self.ping, &ctx));
+        if let Some(d) = self.drawing.and_then(|i| scene.drawings.get(i)) {
+            let label = d.shape.label(&scene.grid);
+            if let Some(h) = resp.hover_pos() {
+                painter.text(h + Vec2::new(14.0, -14.0), egui::Align2::LEFT_BOTTOM, label, egui::FontId::proportional(16.0), Color32::WHITE);
+            }
+        }
         let hover = resp.hover_pos();
         match self.tool {
             Tool::Zone if !self.draft.is_empty() => {
@@ -534,7 +640,13 @@ impl App {
     }
 
     fn player_window(&mut self, ctx: &egui::Context) {
+        let mut overlay = overlay(self.ruler, self.ping, ctx);
         let Some(s) = &self.session else { return };
+        if !s.ruler_public {
+            overlay.ruler = None;
+        }
+        // figé = coulisses : rien d'éphémère ne passe chez les joueurs
+        let overlay = if s.frozen.is_some() { Overlay::default() } else { overlay };
         let scene = s.frozen.clone().unwrap_or_else(|| self.campaign.scenes[self.selected].clone());
         let blackout = s.blackout;
         let mut vb = egui::ViewportBuilder::default().with_title("Écran joueurs").with_inner_size([900.0, 650.0]);
@@ -549,6 +661,7 @@ impl App {
             if !blackout {
                 let view = View::fit(resp.rect, assets.map_size(ui.ctx(), &scene), 1.0, Vec2::ZERO);
                 draw_scene(&painter, view, &scene, assets, false);
+                draw_overlay(&painter, view, &scene.grid, &overlay);
             }
             closed = ui.ctx().input(|i| i.viewport().close_requested());
         });
@@ -556,6 +669,12 @@ impl App {
             self.session = None;
         }
     }
+}
+
+/// Règle et ping en cours, avec l'âge du ping.
+fn overlay(ruler: Option<[[f32; 2]; 2]>, ping: Option<([f32; 2], f64)>, ctx: &egui::Context) -> Overlay {
+    let now = ctx.input(|i| i.time);
+    Overlay { ruler, ping: ping.map(|(p, t)| (p, (now - t) as f32)) }
 }
 
 impl eframe::App for App {
@@ -570,6 +689,11 @@ impl eframe::App for App {
             if undo || redo {
                 self.step_history(undo);
             }
+        }
+        let now = ctx.input(|i| i.time);
+        self.ping = self.ping.filter(|&(_, t)| now - t < PING_SECONDS as f64);
+        if self.ping.is_some() {
+            ctx.request_repaint(); // animation du ping
         }
         // l'historique ou une suppression peuvent invalider les index
         self.selected = self.selected.min(self.campaign.scenes.len() - 1);
