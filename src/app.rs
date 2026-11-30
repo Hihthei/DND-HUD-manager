@@ -4,7 +4,7 @@ use crate::combat::Combat;
 use crate::drawing::{Drawing, ShapeKind};
 use crate::fog::{self, Zone};
 use crate::model::{Campaign, Layer, Scene, SceneKind, Token};
-use crate::render::{Assets, Overlay, PING_SECONDS, Roster, View, draw_initiative, draw_overlay, draw_scene, health_dot};
+use crate::render::{decor_rect, Assets, Overlay, PING_SECONDS, Roster, View, draw_initiative, draw_overlay, draw_scene, health_dot};
 use crate::sheet;
 use crate::storage;
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, PointerButton, Pos2, Sense, Shape, Stroke, Vec2};
@@ -88,6 +88,8 @@ pub struct App {
     settings_open: bool,
     /// Saisie rapide des PV en cours, par fiche.
     hp_input: HashMap<u32, String>,
+    /// Renommage en cours du dossier de la scène sélectionnée.
+    folder_name: Option<String>,
 }
 
 impl App {
@@ -118,6 +120,7 @@ impl App {
             sheet_open: false,
             settings_open: false,
             hp_input: HashMap::new(),
+            folder_name: None,
         }
     }
 
@@ -163,6 +166,9 @@ impl App {
 
     fn select_scene(&mut self, i: usize) {
         self.selected = i;
+        // le calque actif de l'ancienne scène peut ne pas exister dans la nouvelle
+        self.layer = self.layer.min(self.campaign.scenes[i].layers.len() - 1);
+        self.folder_name = None;
         self.token = None;
         self.draft.clear();
     }
@@ -246,40 +252,75 @@ impl App {
 
     fn scene_list(&mut self, ui: &mut egui::Ui) {
         ui.heading(if self.in_session() { "Scènes (clic = en direct)" } else { "Scènes" });
-        for i in 0..self.campaign.scenes.len() {
-            let s = &self.campaign.scenes[i];
-            let icon = if s.kind == SceneKind::Map { "🗺" } else { "🖼" };
-            let live = if self.in_session() && i == self.selected { "🔴 " } else { "" };
-            if ui.selectable_label(i == self.selected, format!("{live}{icon} {}", s.name)).clicked() {
-                self.select_scene(i);
+        // les scènes d'un dossier se suivent : chaque série de même dossier forme un groupe
+        let mut i = 0;
+        while i < self.campaign.scenes.len() {
+            let folder = self.campaign.scenes[i].folder.clone();
+            let end = (i..self.campaign.scenes.len()).find(|&j| self.campaign.scenes[j].folder != folder).unwrap_or(self.campaign.scenes.len());
+            if folder.is_empty() {
+                (i..end).for_each(|j| self.scene_row(ui, j));
+            } else {
+                egui::CollapsingHeader::new(format!("📁 {folder}"))
+                    .id_salt(("folder", &folder))
+                    .default_open(true)
+                    .show(ui, |ui| (i..end).for_each(|j| self.scene_row(ui, j)));
             }
+            i = end;
         }
         ui.horizontal_wrapped(|ui| {
+            let folder = self.campaign.scenes[self.selected].folder.clone();
             for (label, kind) in [("+ Carte", SceneKind::Map), ("+ Image", SceneKind::Image)] {
-                if ui.button(label).clicked() {
-                    let n = self.campaign.scenes.len() + 1;
-                    let mut scene = Scene::new(&format!("Scène {n}"), kind);
-                    scene.grid = self.campaign.settings.default_grid.clone();
-                    self.campaign.scenes.insert(self.selected + 1, scene);
-                    if !self.in_session() {
-                        self.select_scene(self.selected + 1); // en session, on ne bascule pas l'écran joueurs
-                    }
+                if ui.button(label).on_hover_text("Nouvelle scène après la sélection, dans le même dossier").clicked() {
+                    self.add_scene(self.selected + 1, kind, &folder);
                 }
             }
-            let n = self.campaign.scenes.len();
-            if ui.add_enabled(self.selected > 0, egui::Button::new("↑")).clicked() {
+            if ui.button("+ 📁").on_hover_text("Nouveau dossier (avec une scène vierge), en fin de liste").clicked() {
+                let names: Vec<&str> = self.campaign.scenes.iter().map(|s| s.folder.as_str()).collect();
+                let name = (1..).map(|n| format!("Session {n}")).find(|f| !names.contains(&f.as_str())).unwrap();
+                self.add_scene(self.campaign.scenes.len(), SceneKind::Map, &name);
+            }
+            // on ne déplace une scène qu'à l'intérieur de son dossier
+            let same = |j: usize| self.campaign.scenes.get(j).is_some_and(|s| s.folder == folder);
+            let (up, down) = (self.selected > 0 && same(self.selected - 1), same(self.selected + 1));
+            if ui.add_enabled(up, egui::Button::new("↑")).clicked() {
                 self.campaign.scenes.swap(self.selected, self.selected - 1);
                 self.selected -= 1;
             }
-            if ui.add_enabled(self.selected + 1 < n, egui::Button::new("↓")).clicked() {
+            if ui.add_enabled(down, egui::Button::new("↓")).clicked() {
                 self.campaign.scenes.swap(self.selected, self.selected + 1);
                 self.selected += 1;
             }
-            if ui.add_enabled(n > 1, egui::Button::new("🗑")).on_hover_text("Supprimer la scène").clicked() {
+            if ui.button("🗑").on_hover_text("Supprimer la scène (la dernière est remplacée par une scène vierge)").clicked() {
                 self.campaign.scenes.remove(self.selected);
-                self.select_scene(self.selected.min(n - 2));
+                if self.campaign.scenes.is_empty() {
+                    self.add_scene(0, SceneKind::Map, "");
+                }
+                self.select_scene(self.selected.min(self.campaign.scenes.len() - 1));
             }
         });
+    }
+
+    fn scene_row(&mut self, ui: &mut egui::Ui, i: usize) {
+        let s = &self.campaign.scenes[i];
+        let icon = if s.kind == SceneKind::Map { "🗺" } else { "🖼" };
+        let live = if self.in_session() && i == self.selected { "🔴 " } else { "" };
+        if ui.selectable_label(i == self.selected, format!("{live}{icon} {}", s.name)).clicked() {
+            self.select_scene(i);
+        }
+    }
+
+    fn add_scene(&mut self, at: usize, kind: SceneKind, folder: &str) {
+        let n = self.campaign.scenes.len() + 1;
+        let mut scene = Scene::new(&format!("Scène {n}"), kind);
+        scene.grid = self.campaign.settings.default_grid.clone();
+        scene.folder = folder.into();
+        self.campaign.scenes.insert(at, scene);
+        // en session, on ne bascule pas l'écran joueurs (sauf s'il n'y a plus rien à montrer)
+        if !self.in_session() || self.campaign.scenes.len() == 1 {
+            self.select_scene(at);
+        } else if at <= self.selected {
+            self.selected += 1;
+        }
     }
 
     fn session_panel(&mut self, ui: &mut egui::Ui) {
@@ -318,6 +359,8 @@ impl App {
         ui.heading("Scène");
         let scene = &mut self.campaign.scenes[self.selected];
         ui.text_edit_singleline(&mut scene.name);
+        self.folder_ui(ui);
+        let scene = &mut self.campaign.scenes[self.selected];
         ui.horizontal(|ui| {
             ui.selectable_value(&mut scene.kind, SceneKind::Map, "🗺 Carte");
             ui.selectable_value(&mut scene.kind, SceneKind::Image, "🖼 Image");
@@ -349,6 +392,47 @@ impl App {
         egui::CollapsingHeader::new("Jetons").default_open(true).show(ui, |ui| self.tokens_ui(ui));
         egui::CollapsingHeader::new("Zones & brouillard").default_open(true).show(ui, |ui| self.fog_ui(ui));
         egui::CollapsingHeader::new("Dessins").default_open(true).show(ui, |ui| self.drawings_ui(ui));
+    }
+
+    fn folder_ui(&mut self, ui: &mut egui::Ui) {
+        let current = self.campaign.scenes[self.selected].folder.clone();
+        let mut folders: Vec<String> = Vec::new();
+        for s in &self.campaign.scenes {
+            if !s.folder.is_empty() && !folders.contains(&s.folder) {
+                folders.push(s.folder.clone());
+            }
+        }
+        ui.horizontal(|ui| {
+            let mut target = current.clone();
+            let label = if current.is_empty() { "(aucun dossier)" } else { &current };
+            egui::ComboBox::from_id_salt("scene-folder").selected_text(format!("📁 {label}")).show_ui(ui, |ui| {
+                ui.selectable_value(&mut target, String::new(), "(aucun dossier)");
+                for f in &folders {
+                    ui.selectable_value(&mut target, f.clone(), f);
+                }
+            });
+            if target != current {
+                self.selected = self.campaign.move_to_folder(self.selected, &target);
+            }
+            if !current.is_empty() && self.folder_name.is_none() && ui.small_button("✏").on_hover_text("Renommer le dossier").clicked() {
+                self.folder_name = Some(current.clone());
+            }
+        });
+        let Some(mut name) = self.folder_name.take() else { return };
+        let (mut ok, mut cancel) = (false, false);
+        ui.horizontal(|ui| {
+            let edit = ui.add(egui::TextEdit::singleline(&mut name).desired_width(120.0));
+            ok = ui.small_button("✔").clicked() || (edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+            cancel = ui.small_button("✖").clicked();
+        });
+        let new = name.trim();
+        if ok && !(new == current || self.campaign.rename_folder(&current, new)) {
+            self.status = format!("Dossier « {new} » : nom vide ou déjà pris.");
+            ok = false;
+        }
+        if !ok && !cancel {
+            self.folder_name = Some(name);
+        }
     }
 
     fn layers_ui(&mut self, ui: &mut egui::Ui) {
@@ -387,18 +471,29 @@ impl App {
                 self.token = None;
             }
         });
-        ui.horizontal(|ui| {
-            if ui.button("Image de décor…").on_hover_text("Image posée sur toute la carte, sur le calque actif").clicked() {
-                if let Some(rel) = self.pick_image() {
-                    self.campaign.scenes[self.selected].layers[self.layer].image = Some(rel);
-                }
+        let hint = "Image posée sur le calque actif, au milieu de la carte. Outil Jetons : glisser pour la déplacer ; taille dans l'inspecteur du jeton.";
+        if ui.button("+ Décor…").on_hover_text(hint).clicked() {
+            if let Some(rel) = self.pick_image() {
+                self.add_decor(ui.ctx(), rel);
             }
-            let rel = self.campaign.scenes[self.selected].layers[self.layer].image.clone();
-            if rel.is_some() && ui.small_button("✖").on_hover_text("Retirer l'image").clicked() {
-                self.campaign.scenes[self.selected].layers[self.layer].image = None;
-            }
-            self.image_label(ui, rel);
-        });
+        }
+    }
+
+    fn add_decor(&mut self, ctx: &egui::Context, rel: String) {
+        let in_session = self.in_session();
+        let scene = &mut self.campaign.scenes[self.selected];
+        let map = self.assets.map_size(ctx, scene);
+        // taille d'origine en pixels de carte, réduite si elle dépasse la carte
+        let img = self.assets.image(ctx, Some(&rel)).map_or(map, |t| t.size_vec2());
+        let k = (map.x / img.x).min(map.y / img.y).min(1.0);
+        let name = rel.rsplit('/').next().unwrap_or("Décor").to_owned();
+        let mut t = Token::new(&name, (map / 2.0).into(), self.layer, in_session);
+        t.size = img.x * k / scene.grid.px_per_cell;
+        t.image = Some(rel);
+        t.decor = true;
+        scene.tokens.push(t);
+        self.token = Some(scene.tokens.len() - 1);
+        self.tool = Tool::Tokens;
     }
 
     fn tokens_ui(&mut self, ui: &mut egui::Ui) {
@@ -411,7 +506,7 @@ impl App {
         let name_of = |t: &Token| t.character.and_then(|id| chars.iter().find(|c| c.id == id)).map_or(t.name.clone(), |c| c.name.clone());
         let mut select = None;
         for (i, t) in scene.tokens.iter_mut().enumerate() {
-            let name = name_of(t);
+            let name = if t.decor { format!("🖼 {}", t.name) } else { name_of(t) };
             ui.horizontal(|ui| {
                 ui.checkbox(&mut t.hidden, "").on_hover_text("Masqué pour les joueurs");
                 if ui.selectable_label(self.token == Some(i), name).clicked() {
@@ -428,8 +523,12 @@ impl App {
         let t = &mut scene.tokens[i];
         ui.text_edit_singleline(&mut t.name);
         ui.horizontal(|ui| {
-            ui.color_edit_button_srgb(&mut t.color);
-            ui.add(egui::DragValue::new(&mut t.size).range(0.5..=6.0).speed(0.05).suffix(" case(s)"));
+            if t.decor {
+                ui.add(egui::DragValue::new(&mut t.size).range(0.1..=500.0).speed(0.05).suffix(" case(s) de large"));
+            } else {
+                ui.color_edit_button_srgb(&mut t.color);
+                ui.add(egui::DragValue::new(&mut t.size).range(0.5..=6.0).speed(0.05).suffix(" case(s)"));
+            }
         });
         let current = names.get(t.layer).map_or("?", String::as_str);
         egui::ComboBox::from_id_salt("token-layer").selected_text(current).show_ui(ui, |ui| {
@@ -439,22 +538,59 @@ impl App {
         });
         ui.checkbox(&mut t.hidden, "Masqué pour les joueurs");
         ui.add(egui::TextEdit::multiline(&mut t.notes).desired_rows(2).hint_text("📝 Notes MJ (jamais montrées aux joueurs)"));
+        let (decor, image) = (t.decor, t.image.clone());
+        let mut action = None;
+        ui.horizontal(|ui| {
+            let label = if decor { "Changer l'image…" } else { "Image…" };
+            if ui.button(label).on_hover_text("Portrait rond pour un jeton, image libre pour un décor").clicked() {
+                action = Some("image");
+            }
+            if !decor && image.is_some() && ui.small_button("✖").on_hover_text("Retirer l'image").clicked() {
+                action = Some("no-image");
+            }
+            if decor && ui.button("Ajuster à la carte").on_hover_text("Centre le décor et lui donne la largeur de la carte").clicked() {
+                action = Some("fit");
+            }
+        });
+        self.image_label(ui, image);
+        let ctx = ui.ctx().clone();
+        match action {
+            Some("image") => {
+                if let Some(rel) = self.pick_image() {
+                    self.campaign.scenes[self.selected].tokens[i].image = Some(rel);
+                }
+            }
+            Some("no-image") => self.campaign.scenes[self.selected].tokens[i].image = None,
+            Some(_) => {
+                let scene = &mut self.campaign.scenes[self.selected];
+                let map = self.assets.map_size(&ctx, scene);
+                let t = &mut scene.tokens[i];
+                t.pos = (map / 2.0).into();
+                t.size = map.x / scene.grid.px_per_cell;
+            }
+            None => {}
+        }
+        let scene = &mut self.campaign.scenes[self.selected];
+        let chars = &self.campaign.characters;
+        let t = &mut scene.tokens[i];
 
         // fiche liée : nom, PV et pastille viennent de la fiche
         let linked = t.character;
         let current = linked.and_then(|id| chars.iter().find(|c| c.id == id)).map_or("(aucune fiche)".to_owned(), |c| c.name.clone());
         let mut link = linked;
-        egui::ComboBox::from_id_salt("token-sheet").selected_text(current).show_ui(ui, |ui| {
-            ui.selectable_value(&mut link, None, "(aucune fiche)");
-            for c in chars {
-                ui.selectable_value(&mut link, Some(c.id), &c.name);
-            }
-        });
+        if !decor {
+            egui::ComboBox::from_id_salt("token-sheet").selected_text(current).show_ui(ui, |ui| {
+                ui.selectable_value(&mut link, None, "(aucune fiche)");
+                for c in chars {
+                    ui.selectable_value(&mut link, Some(c.id), &c.name);
+                }
+            });
+        }
         t.character = link;
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
             match linked {
-                None if ui.button("Créer une fiche").clicked() => action = Some("create"),
+                None if !decor && ui.button("Créer une fiche").clicked() => action = Some("create"),
                 Some(id) if ui.button("Ouvrir la fiche").clicked() => {
                     self.sheet = Some(id);
                     self.sheet_open = true;
@@ -464,7 +600,7 @@ impl App {
             if ui.button("Dupliquer").on_hover_text("Copie le jeton (et la fiche d'un monstre, avec ses propres PV)").clicked() {
                 action = Some("duplicate");
             }
-            if ui.button("🗑 Supprimer le jeton").clicked() {
+            if ui.button(if decor { "🗑 Supprimer le décor" } else { "🗑 Supprimer le jeton" }).clicked() {
                 action = Some("delete");
             }
         });
@@ -784,15 +920,24 @@ impl App {
                 Tool::Tokens => {
                     let started = resp.drag_started_by(PointerButton::Primary);
                     if let Some(p) = pointer.filter(|_| started || resp.clicked()) {
-                        self.token = token_at(scene, view, p);
+                        self.token = token_at(scene, view, p, &mut self.assets, &ctx);
                         self.dragging = self.token.filter(|_| started);
+                        // règle automatique : du point de départ du jeton à la case visée
+                        self.ruler = self.dragging.filter(|&i| !scene.tokens[i].decor).map(|i| [scene.tokens[i].pos; 2]);
                     }
                     if let (Some(i), Some(p)) = (self.dragging, pointer) {
                         scene.tokens[i].pos = view.to_map(p);
+                        if let Some(r) = &mut self.ruler {
+                            r[1] = scene.grid.snap(scene.tokens[i].pos);
+                        }
                     }
                     if resp.drag_stopped_by(PointerButton::Primary) {
                         if let Some(i) = self.dragging.take() {
-                            scene.tokens[i].pos = scene.grid.snap(scene.tokens[i].pos);
+                            let t = &mut scene.tokens[i];
+                            if !t.decor {
+                                t.pos = scene.grid.snap(t.pos); // un décor se pose librement
+                            }
+                            self.ruler = None;
                         }
                     }
                     if let Some(p) = pointer.filter(|_| resp.secondary_clicked()) {
@@ -875,7 +1020,7 @@ impl App {
         draw_overlay(&painter, view, &scene.grid, unit, &overlay(self.ruler, self.ping, &ctx));
         // notes MJ sous le curseur (jeton d'abord, sinon zone) : régie uniquement
         if let Some(h) = resp.hover_pos().filter(|_| !ctx.input(|i| i.pointer.any_down())) {
-            let token_note = token_at(scene, view, h).map(|i| &scene.tokens[i].notes).filter(|n| !n.is_empty());
+            let token_note = token_at(scene, view, h, &mut self.assets, &ctx).map(|i| &scene.tokens[i].notes).filter(|n| !n.is_empty());
             let zone_note = || fog::zone_at(&scene.zones, view.to_map(h)).map(|i| &scene.zones[i].notes).filter(|n| !n.is_empty());
             if let Some(note) = token_note.or_else(zone_note) {
                 note_box(&painter, resp.rect, h, note);
@@ -947,13 +1092,17 @@ impl App {
 }
 
 /// Le jeton le plus haut sous `p` (écran), seulement sur les calques affichés en régie.
-fn token_at(scene: &Scene, view: View, p: Pos2) -> Option<usize> {
-    let p = view.to_map(p);
+/// Élément sous le curseur. Un jeton passe avant un décor, même sur un calque plus bas (un grand décor ne le cache pas au clic).
+fn token_at(scene: &Scene, view: View, p: Pos2, assets: &mut Assets, ctx: &egui::Context) -> Option<usize> {
+    let m = view.to_map(p);
     let r = scene.grid.px_per_cell * 0.5;
     let shown = |t: &Token| scene.layers.get(t.layer).is_some_and(|l| l.gm);
-    let under = |t: &Token| (t.pos[0] - p[0]).hypot(t.pos[1] - p[1]) < r * t.size;
+    let mut under = |t: &Token| match t.decor {
+        true => decor_rect(view, &scene.grid, t, assets.image(ctx, t.image.as_deref()).map(|t| t.size_vec2())).contains(p),
+        false => (t.pos[0] - m[0]).hypot(t.pos[1] - m[1]) < r * t.size,
+    };
     let hits = scene.tokens.iter().enumerate().filter(|(_, t)| shown(t) && under(t));
-    hits.max_by_key(|&(i, t)| (t.layer, i)).map(|(i, _)| i)
+    hits.max_by_key(|&(i, t)| (!t.decor, t.layer, i)).map(|(i, _)| i)
 }
 
 /// Encadré de note près du curseur, gardé dans la zone visible.

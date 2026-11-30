@@ -3,13 +3,13 @@ use crate::character::{Character, Health, Thresholds};
 use crate::combat::Combat;
 use crate::drawing::{self, Drawing};
 use crate::fog::{self, Zone};
-use crate::model::{Grid, Scene, SceneKind};
+use crate::model::{Grid, Scene, SceneKind, Token};
 use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, TextureHandle, Vec2};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Taille de carte quand la scène n'a pas encore d'image.
-const BLANK: Vec2 = Vec2::new(1400.0, 1000.0);
+pub const BLANK: Vec2 = Vec2::new(1400.0, 1000.0);
 /// Résolution max (côté le plus long) du masque de brouillard ; le filtrage linéaire adoucit les bords.
 const FOG_RES: f32 = 512.0;
 
@@ -157,21 +157,39 @@ pub fn draw_scene(painter: &egui::Painter, view: View, scene: &Scene, roster: Ro
         if !(if gm { layer.gm } else { layer.players }) {
             continue;
         }
-        if let Some(t) = assets.image(&ctx, layer.image.as_deref()) {
-            let tint = if layer.players { Color32::WHITE } else { Color32::WHITE.gamma_multiply(0.5) };
-            painter.image(t.id(), view.rect, FULL_UV, tint);
-        }
         for t in scene.tokens.iter().filter(|t| t.layer == li) {
             let visible = scene.token_visible_to_players(t);
             if !visible && !gm {
                 continue; // les joueurs ne voient jamais un élément masqué
+            }
+            let tex = assets.image(&ctx, t.image.as_deref());
+            let tint = if visible { Color32::WHITE } else { Color32::WHITE.gamma_multiply(0.35) };
+            if t.decor {
+                let rect = decor_rect(view, g, t, tex.as_ref().map(|t| t.size_vec2()));
+                match &tex {
+                    Some(tex) => painter.image(tex.id(), rect, FULL_UV, tint),
+                    None => painter.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::GRAY), egui::StrokeKind::Inside),
+                };
+                if gm && !t.notes.is_empty() {
+                    painter.text(rect.left_top(), egui::Align2::LEFT_TOP, "📝", Default::default(), Color32::WHITE);
+                }
+                continue;
             }
             let c = view.to_screen(t.pos);
             let r = g.px_per_cell * t.size * view.scale * 0.45;
             let [red, green, blue] = t.color;
             let col = Color32::from_rgb(red, green, blue);
             let col = if visible { col } else { col.gamma_multiply(0.35) };
-            painter.circle(c, r, col, Stroke::new(2.0, Color32::WHITE));
+            match &tex {
+                // portrait : la couleur du jeton devient l'anneau
+                Some(tex) => {
+                    image_circle(painter, tex, c, r, tint);
+                    painter.circle_stroke(c, r, Stroke::new(3.0, col));
+                }
+                None => {
+                    painter.circle(c, r, col, Stroke::new(2.0, Color32::WHITE));
+                }
+            }
             let ch = roster.get(t.character);
             if let Some(ch) = ch {
                 health_dot(painter, c + Vec2::new(r, -r) * 0.75, (r * 0.3).max(4.0), ch.health(roster.thresholds));
@@ -209,6 +227,32 @@ pub fn draw_scene(painter: &egui::Painter, view: View, scene: &Scene, roster: Ro
             painter.text(center.to_pos2(), egui::Align2::CENTER_CENTER, label, Default::default(), col);
         }
     }
+}
+
+/// Emprise à l'écran d'un décor : `size` cases de large, proportions de l'image (carré tant qu'elle n'est pas chargée).
+pub fn decor_rect(view: View, grid: &Grid, t: &Token, image: Option<Vec2>) -> Rect {
+    let w = grid.px_per_cell * t.size * view.scale;
+    let ratio = image.map_or(1.0, |s| s.y / s.x.max(1.0));
+    Rect::from_center_size(view.to_screen(t.pos), Vec2::new(w, w * ratio))
+}
+
+/// Image recadrée au carré central, dans un disque.
+fn image_circle(painter: &egui::Painter, tex: &TextureHandle, c: Pos2, r: f32, tint: Color32) {
+    let [w, h] = tex.size().map(|v| v as f32);
+    let half = Vec2::new(w.min(h) / w, w.min(h) / h) * 0.5;
+    let mut mesh = egui::Mesh::with_texture(tex.id());
+    mesh.vertices.push(egui::epaint::Vertex { pos: c, uv: Pos2::new(0.5, 0.5), color: tint });
+    const N: u32 = 48;
+    for k in 0..=N {
+        let a = std::f32::consts::TAU * k as f32 / N as f32;
+        let d = Vec2::angled(a);
+        let uv = Pos2::new(0.5 + d.x * half.x, 0.5 + d.y * half.y);
+        mesh.vertices.push(egui::epaint::Vertex { pos: c + d * r, uv, color: tint });
+        if k > 0 {
+            mesh.add_triangle(0, k, k + 1);
+        }
+    }
+    painter.add(mesh);
 }
 
 fn draw_drawing(painter: &egui::Painter, view: View, d: &Drawing) {

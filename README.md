@@ -211,7 +211,7 @@ Ce qui a été livré en v1 diffère du cadrage ci-dessus sur les points suivant
 ### 9.2 Choix techniques non prévus
 
 - **Format de données v1 (§ 2.4)** : le plan prévoyait que le format v1 contienne déjà la propriété de calque « bloque la vue » et la vision des personnages. **Non inclus** : ces champs seront ajoutés en v2 sans casser les campagnes existantes (tous les champs sont en `#[serde(default)]`).
-- **Calques** : chaque jeton porte l'**index** de son calque (les calques ne contiennent pas les jetons). Supprimer un calque **supprime ses jetons** (Ctrl+Z pour annuler). Un calque peut porter une **image de décor** couvrant toute la carte.
+- **Calques** : chaque jeton porte l'**index** de son calque (les calques ne contiennent pas les jetons). Supprimer un calque **supprime ses jetons** (Ctrl+Z pour annuler). Les **décors** (v2) sont des jetons « décor » : une image posée sur un calque, déplaçable librement, de largeur réglable en cases, proportions gardées (une ancienne image de calque v1 est convertie au chargement en décor de la taille de la carte).
 - **Brouillard** : masque **raster** (≤ 512 px de côté, bords adoucis) recalculé seulement quand les zones ou le pinceau changent, plutôt qu'une géométrie vectorielle.
 - **Annuler** : instantanés de la campagne entière (200 niveaux), validés au relâchement de la souris. Limite connue : dans un champ texte, **chaque frappe** est une étape, et Ctrl+Z dans un champ texte n'agit pas sur l'historique.
 - **Robustesse des fichiers** : écriture atomique (`.tmp` puis renommage) ; un `campaign.json` illisible n'est **jamais écrasé** ; un fichier sans scène ou sans calque est réparé au chargement ; une image importée **n'écrase jamais** une autre image de même nom (suffixe `-2`).
@@ -227,7 +227,11 @@ Objectif de la feuille de route (§ 3) : **vision automatique, initiative automa
 > **Une liste de changements à faire** a été relevée par le MJ en testant la v1 (éléments manquants dans l'application). Elle sera détaillée et priorisée au démarrage de la v2, avant les chantiers ci-dessous.
 
 ### 10.0 Assets par défaut
-- Le dossier `assets/` (fourni par le MJ) contient les ressources graphiques du jeu. **Volonté : les inclure dans l'application**, après un tri, sous forme d'une **liste d'assets proposée par défaut dans le mode Préparation** (le « menu de développement »), en plus des images que le MJ importe lui-même.
+> [!NOTE]
+> **Retours de test v1 traités** (branche `v2-retours-v1`) : règle automatique pendant le déplacement d'un jeton ; image sur un jeton (portrait rond) ; scènes rangées par **dossiers** (« Session 1 »…) ; **décors** posés dans un calque comme dans un logiciel d'image, déplaçables et redimensionnables ; plus de crash à la suppression d'une scène (supprimer la dernière la remplace par une scène vierge).
+
+- Le dossier `assets/` (fourni par le MJ) contient les ressources graphiques du jeu. **Volonté : les inclure dans l'application**, après un tri, sous forme d'une **liste d'assets proposée par défaut dans le mode Préparation** (le « menu de développement »), en plus des images que le MJ importe lui-même. Usage visé : des **tampons dans l'outil Dessin** pour dessiner des cartes.
+- ⚠ **Licences** : plusieurs packs interdisent la redistribution des fichiers bruts ou leur dépôt dans un dépôt public (32rogues, Dark Castle Walls, Dungeon & Castle Mega Props, licence craftpix…). À trancher avant d'embarquer quoi que ce soit.
 - À définir en v2 : tri et catégories, droits d'utilisation de chaque asset, manière de les embarquer (dans l'exécutable ou à côté) et de les versionner.
 
 ### 10.1 Vision automatique (cœur de la v2)
