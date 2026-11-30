@@ -7,7 +7,9 @@ const FILE: &str = "campaign.json";
 
 pub fn load(dir: &Path) -> io::Result<Campaign> {
     let text = std::fs::read_to_string(dir.join(FILE))?;
-    serde_json::from_str(&text).map_err(io::Error::other)
+    let mut c: Campaign = serde_json::from_str(&text).map_err(io::Error::other)?;
+    c.normalize();
+    Ok(c)
 }
 
 /// Écriture atomique : un crash pendant la sauvegarde ne tronque jamais `campaign.json`.

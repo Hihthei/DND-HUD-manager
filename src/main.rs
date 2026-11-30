@@ -1,4 +1,5 @@
 mod app;
+mod fog;
 mod model;
 mod render;
 mod storage;
