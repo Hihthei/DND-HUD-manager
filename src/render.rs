@@ -180,6 +180,9 @@ pub fn draw_scene(painter: &egui::Painter, view: View, scene: &Scene, roster: Ro
                 // la régie voit les PV chiffrés, jamais les joueurs
                 let label = ch.map_or(t.name.clone(), |ch| format!("{} {}/{}", ch.name, ch.hp, ch.hp_max));
                 painter.text(c + Vec2::new(0.0, r + 2.0), egui::Align2::CENTER_TOP, label, Default::default(), Color32::WHITE);
+                if !t.notes.is_empty() {
+                    painter.text(c - Vec2::splat(r * 0.75), egui::Align2::CENTER_CENTER, "📝", Default::default(), Color32::WHITE);
+                }
             }
         }
     }
@@ -202,7 +205,8 @@ pub fn draw_scene(painter: &egui::Painter, view: View, scene: &Scene, roster: Ro
             let col = if z.revealed { Color32::from_rgb(90, 200, 120) } else { Color32::from_rgb(230, 150, 40) };
             let center = pts.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2()) / pts.len().max(1) as f32;
             painter.add(Shape::closed_line(pts, Stroke::new(1.5, col)));
-            painter.text(center.to_pos2(), egui::Align2::CENTER_CENTER, &z.name, Default::default(), col);
+            let label = if z.notes.is_empty() { z.name.clone() } else { format!("{} 📝", z.name) };
+            painter.text(center.to_pos2(), egui::Align2::CENTER_CENTER, label, Default::default(), col);
         }
     }
 }
@@ -239,14 +243,14 @@ pub struct Overlay {
 pub const PING_SECONDS: f32 = 2.0;
 const HIGHLIGHT: Color32 = Color32::from_rgb(255, 220, 80);
 
-pub fn draw_overlay(painter: &egui::Painter, view: View, grid: &Grid, o: &Overlay) {
+pub fn draw_overlay(painter: &egui::Painter, view: View, grid: &Grid, unit: &str, o: &Overlay) {
     if let Some([a, b]) = o.ruler {
         let (pa, pb) = (view.to_screen(a), view.to_screen(b));
         painter.line_segment([pa, pb], Stroke::new(3.0, HIGHLIGHT));
         painter.circle_filled(pa, 4.0, HIGHLIGHT);
         painter.circle_filled(pb, 4.0, HIGHLIGHT);
         let cells = grid.cells_between(a, b);
-        let text = format!("{} · {cells} case(s)", drawing::meters(cells * grid.meters_per_cell));
+        let text = format!("{} · {cells} case(s)", drawing::distance(cells * grid.meters_per_cell, unit));
         let galley = painter.layout_no_wrap(text, egui::FontId::proportional(18.0), Color32::WHITE);
         let rect = egui::Align2::LEFT_BOTTOM.anchor_size(pb + Vec2::new(12.0, -12.0), galley.size());
         painter.rect_filled(rect.expand(4.0), 4.0, Color32::from_black_alpha(190));

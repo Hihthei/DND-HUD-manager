@@ -21,16 +21,28 @@ pub fn save(dir: &Path, c: &Campaign) -> io::Result<()> {
 }
 
 /// Copie une image dans `images/` et renvoie son chemin relatif au dossier de campagne.
+/// Une autre image du même nom n'est jamais écrasée : la nouvelle reçoit un suffixe (« carte-2.png »).
 pub fn import_image(dir: &Path, src: &Path) -> io::Result<String> {
-    let name = src.file_name().ok_or_else(|| io::Error::other("nom de fichier invalide"))?;
+    let name = Path::new(src.file_name().ok_or_else(|| io::Error::other("nom de fichier invalide"))?);
+    let stem = name.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = name.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     let images = dir.join("images");
     std::fs::create_dir_all(&images)?;
-    let dest: PathBuf = images.join(name);
-    if src.canonicalize()? != dest.canonicalize().unwrap_or_default() {
-        // shortcut: écrase un fichier de même nom, à dédoublonner si ça gêne en pratique
-        std::fs::copy(src, &dest)?;
+    let bytes = std::fs::read(src)?;
+    for n in 1.. {
+        let file = if n == 1 { format!("{stem}{ext}") } else { format!("{stem}-{n}{ext}") };
+        let dest: PathBuf = images.join(&file);
+        match std::fs::read(&dest) {
+            Ok(existing) if existing == bytes => return Ok(format!("images/{file}")), // déjà importée
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                std::fs::write(&dest, &bytes)?;
+                return Ok(format!("images/{file}"));
+            }
+            Err(e) => return Err(e),
+        }
     }
-    Ok(format!("images/{}", name.to_string_lossy()))
+    unreachable!()
 }
 
 #[cfg(test)]
@@ -49,7 +61,12 @@ mod tests {
         let src = dir.join("src.png");
         std::fs::write(&src, b"x").unwrap();
         assert_eq!(import_image(&dir, &src).unwrap(), "images/src.png");
-        assert!(dir.join("images/src.png").exists());
+        assert_eq!(import_image(&dir, &src).unwrap(), "images/src.png"); // réimport identique
+        std::fs::write(&src, b"autre").unwrap();
+        assert_eq!(import_image(&dir, &src).unwrap(), "images/src-2.png"); // même nom, autre image
+        assert_eq!(std::fs::read(dir.join("images/src.png")).unwrap(), b"x"); // l'ancienne est intacte
+        // une image déjà dans images/ se réutilise telle quelle
+        assert_eq!(import_image(&dir, &dir.join("images/src.png")).unwrap(), "images/src.png");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -62,7 +62,7 @@ Historique par instantanés de la campagne entière (Ctrl+Z / Ctrl+Y, 200 niveau
 | **M2 Calques & brouillard** | Calques (visible MJ / visible joueurs, image de décor) ; zones de salle polygonales ; brouillard manuel révélé par zone + pinceau ; zoom/déplacement de la vue régie. |
 | **M3 Outils de table** | Règle de mesure ; dessin main levée ; gabarits ; ping. |
 | **M4 Combat** | Fiches 5e + inventaire ; initiative manuelle ; pastilles d'état (seuils réglables) ; jets contre la mort ; états sur jetons ; rounds + durées d'effets. |
-| M5 Notes MJ & finitions | Notes sur objets et zones ; réglages ; export multiplateforme. |
+| **M5 Notes MJ & finitions** | Notes sur objets et zones ; réglages ; export multiplateforme. |
 
 ## 7. Décisions du jalon M2
 
@@ -89,3 +89,10 @@ Historique par instantanés de la campagne entière (Ctrl+Z / Ctrl+Y, 200 niveau
 - **Initiative** saisie à la main, « Trier » garde le tour en cours ; « Tour suivant » passe au round suivant en fin de liste.
 - **États** : liste 5e + concentration + texte libre, visibles des joueurs par défaut (case à décocher). Une durée en tours est décomptée **au début de chaque tour de la créature** ; l'état disparaît à 0.
 - **Écran joueurs** : encadré d'initiative (round, tour en cours, pastilles, états publics, jets contre la mort des joueurs au sol). Une créature n'y figure que si l'un de ses jetons leur est visible dans la scène en direct ; s'il n'en reste aucune, l'encadré n'est pas affiché (une embuscade ne se trahit pas). « Figer » fige aussi fiches et initiative.
+
+## 10. Décisions du jalon M5
+
+- **Notes MJ** sur les jetons (« ce coffre contient… ») et les zones de salle (trouvailles possibles). Jamais dessinées côté joueurs. En régie : repère 📝 sur le jeton / la zone, et l'encadré de la note s'affiche **au survol** (jeton prioritaire sur la zone) pour la lire à voix haute.
+- **Réglages** (`Campaign::settings`, fenêtre ⚙) : unité de distance (m / ft, utilisée par la grille, la règle et les gabarits ; le champ JSON garde son nom historique `meters_per_cell`), grille des nouvelles scènes, seuils des pastilles (sortis du panneau de combat), écran joueurs et plein écran à l'ouverture de la session, règle visible des joueurs par défaut.
+- **Import d'images** : une image de même nom mais de contenu différent n'est plus jamais écrasée (suffixe `-2`, `-3`…) ; une image identique est réutilisée.
+- **Export** : CI GitHub (tests sur Linux, Windows, macOS à chaque PR) ; un tag `v*` publie une release avec les exécutables Linux x86_64 (`.tar.gz`), Windows x86_64 (`.zip`, sans console) et macOS arm64 (`.tar.gz`, non signé : Gatekeeper demandera une autorisation). L'exécutable Linux ne dépend que de la libc (fenêtrage et GPU chargés à l'exécution).
