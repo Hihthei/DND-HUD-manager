@@ -8,6 +8,8 @@ pub struct Zone {
     pub name: String,
     pub points: Vec<[f32; 2]>,
     pub revealed: bool,
+    /// Aide-mémoire MJ (trouvailles possibles…), jamais montré aux joueurs.
+    pub notes: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]

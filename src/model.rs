@@ -14,6 +14,27 @@ pub struct Campaign {
     pub characters: Vec<Character>,
     pub combat: Option<Combat>,
     pub thresholds: Thresholds,
+    pub settings: Settings,
+}
+
+/// Réglages de la campagne (fenêtre « Réglages »).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Settings {
+    /// Unité affichée pour les distances (« m », « ft »…).
+    pub unit: String,
+    /// Grille des nouvelles scènes.
+    pub default_grid: Grid,
+    /// Écran joueurs à l'ouverture d'une session.
+    pub monitor: usize,
+    pub fullscreen: bool,
+    pub ruler_public: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { unit: "m".into(), default_grid: Grid::default(), monitor: 0, fullscreen: false, ruler_public: false }
+    }
 }
 
 impl Default for Campaign {
@@ -24,6 +45,7 @@ impl Default for Campaign {
             characters: Vec::new(),
             combat: None,
             thresholds: Thresholds::default(),
+            settings: Settings::default(),
         }
     }
 }
@@ -178,6 +200,7 @@ impl Layer {
 pub struct Grid {
     pub show: bool,
     pub px_per_cell: f32,
+    /// Distance représentée par une case, dans l'unité des réglages (nom historique).
     pub meters_per_cell: f32,
     /// Décalage de la grille en pixels de carte, pour l'aligner sur une grille dessinée.
     pub offset: [f32; 2],
@@ -218,11 +241,13 @@ pub struct Token {
     pub layer: usize,
     /// Fiche liée (`Character::id`) : nom, PV et pastille viennent de la fiche.
     pub character: Option<u32>,
+    /// Aide-mémoire MJ (« ce coffre contient… »), jamais montré aux joueurs.
+    pub notes: String,
 }
 
 impl Default for Token {
     fn default() -> Self {
-        Self { name: "Jeton".into(), pos: [0.0, 0.0], color: [200, 60, 60], size: 1.0, hidden: false, layer: 0, character: None }
+        Self { name: "Jeton".into(), pos: [0.0, 0.0], color: [200, 60, 60], size: 1.0, hidden: false, layer: 0, character: None, notes: String::new() }
     }
 }
 

@@ -119,8 +119,8 @@ impl Shape {
     }
 
     /// Ex. « Cercle r 6 m ».
-    pub fn label(&self, grid: &Grid) -> String {
-        let m = |px: f32| meters(px / grid.px_per_cell * grid.meters_per_cell);
+    pub fn label(&self, grid: &Grid, unit: &str) -> String {
+        let m = |px: f32| distance(px / grid.px_per_cell * grid.meters_per_cell, unit);
         match *self {
             Self::Free(_) => "Main levée".into(),
             Self::Circle { radius, .. } => format!("Cercle r {}", m(radius)),
@@ -137,10 +137,10 @@ fn perp(a: [f32; 2], b: [f32; 2]) -> (f32, f32) {
     (-(b[1] - a[1]) / l, (b[0] - a[0]) / l)
 }
 
-/// « 4,5 m », « 6 m ».
-pub fn meters(m: f32) -> String {
-    let s = format!("{m:.1}");
-    format!("{} m", s.strip_suffix(".0").unwrap_or(&s).replace('.', ","))
+/// « 4,5 m », « 30 ft ».
+pub fn distance(v: f32, unit: &str) -> String {
+    let s = format!("{v:.1}");
+    format!("{} {unit}", s.strip_suffix(".0").unwrap_or(&s).replace('.', ","))
 }
 
 #[cfg(test)]
@@ -157,7 +157,7 @@ mod tests {
         let mut c = Shape::start(ShapeKind::Circle, [0.0, 0.0], &g);
         assert_eq!(c, Shape::Circle { center: [0.0, 0.0], radius: 50.0 }); // au moins une case
         c.drag_to([0.0, 140.0], &g);
-        assert_eq!(c.label(&g), "Cercle r 4,5 m");
+        assert_eq!(c.label(&g, "m"), "Cercle r 4,5 m");
         let mut cube = Shape::start(ShapeKind::Cube, [0.0, 0.0], &g);
         cube.drag_to([-90.0, 30.0], &g);
         assert_eq!(cube.outline()[2], [-100.0, 100.0]);
@@ -171,7 +171,7 @@ mod tests {
         let o = c.outline();
         assert_eq!(o[0], [0.0, 0.0]);
         assert_eq!((o[1][0], (o[1][1] - o[2][1]).abs()), (300.0, 300.0));
-        assert_eq!(c.label(&g), "Cône 9 m");
+        assert_eq!(c.label(&g, "ft"), "Cône 9 ft");
     }
 
     #[test]

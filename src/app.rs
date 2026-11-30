@@ -85,6 +85,7 @@ pub struct App {
     /// Fiche affichée dans la fenêtre « Fiches ».
     sheet: Option<u32>,
     sheet_open: bool,
+    settings_open: bool,
     /// Saisie rapide des PV en cours, par fiche.
     hp_input: HashMap<u32, String>,
 }
@@ -115,6 +116,7 @@ impl App {
             status,
             sheet: None,
             sheet_open: false,
+            settings_open: false,
             hp_input: HashMap::new(),
         }
     }
@@ -226,11 +228,16 @@ impl App {
                     self.session = None;
                 }
             } else if ui.button("▶ Lancer la session").clicked() {
-                self.session = Some(Session { frozen: None, blackout: false, monitor: 0, fullscreen: false, ruler_public: false });
+                let st = &self.campaign.settings;
+                let (monitor, fullscreen, ruler_public) = (st.monitor, st.fullscreen, st.ruler_public);
+                self.session = Some(Session { frozen: None, blackout: false, monitor, fullscreen, ruler_public });
             }
             ui.separator();
             if ui.selectable_label(self.sheet_open, "📜 Fiches").clicked() {
                 self.sheet_open = !self.sheet_open;
+            }
+            if ui.selectable_label(self.settings_open, "⚙ Réglages").clicked() {
+                self.settings_open = !self.settings_open;
             }
             ui.separator();
             ui.label(&self.status);
@@ -251,7 +258,9 @@ impl App {
             for (label, kind) in [("+ Carte", SceneKind::Map), ("+ Image", SceneKind::Image)] {
                 if ui.button(label).clicked() {
                     let n = self.campaign.scenes.len() + 1;
-                    self.campaign.scenes.insert(self.selected + 1, Scene::new(&format!("Scène {n}"), kind));
+                    let mut scene = Scene::new(&format!("Scène {n}"), kind);
+                    scene.grid = self.campaign.settings.default_grid.clone();
+                    self.campaign.scenes.insert(self.selected + 1, scene);
                     if !self.in_session() {
                         self.select_scene(self.selected + 1); // en session, on ne bascule pas l'écran joueurs
                     }
@@ -325,10 +334,11 @@ impl App {
             return;
         }
         egui::CollapsingHeader::new("Grille").show(ui, |ui| {
+            let unit = self.campaign.settings.unit.clone();
             let g = &mut self.campaign.scenes[self.selected].grid;
             ui.checkbox(&mut g.show, "Afficher");
             ui.add(egui::DragValue::new(&mut g.px_per_cell).range(5.0..=500.0).speed(0.5).suffix(" px / case"));
-            ui.add(egui::DragValue::new(&mut g.meters_per_cell).range(0.1..=100.0).speed(0.05).suffix(" m / case"));
+            ui.add(egui::DragValue::new(&mut g.meters_per_cell).range(0.1..=100.0).speed(0.05).suffix(format!(" {unit} / case")));
             ui.horizontal(|ui| {
                 ui.label("Décalage");
                 ui.add(egui::DragValue::new(&mut g.offset[0]).speed(0.5).prefix("x "));
@@ -428,6 +438,7 @@ impl App {
             }
         });
         ui.checkbox(&mut t.hidden, "Masqué pour les joueurs");
+        ui.add(egui::TextEdit::multiline(&mut t.notes).desired_rows(2).hint_text("📝 Notes MJ (jamais montrées aux joueurs)"));
 
         // fiche liée : nom, PV et pastille viennent de la fiche
         let linked = t.character;
@@ -526,6 +537,43 @@ impl App {
         self.sheet_open = open;
     }
 
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.settings_open;
+        egui::Window::new("⚙ Réglages").open(&mut open).default_width(360.0).show(ctx, |ui| {
+            let Campaign { settings: st, thresholds: th, .. } = &mut self.campaign;
+            ui.heading("Distances");
+            ui.horizontal(|ui| {
+                ui.label("Unité");
+                ui.selectable_value(&mut st.unit, "m".to_owned(), "mètres");
+                ui.selectable_value(&mut st.unit, "ft".to_owned(), "pieds");
+            });
+            ui.label("Grille des nouvelles scènes (en 5e, une case = 1,5 m = 5 ft) :");
+            ui.horizontal(|ui| {
+                let g = &mut st.default_grid;
+                ui.add(egui::DragValue::new(&mut g.px_per_cell).range(5.0..=500.0).speed(0.5).suffix(" px / case"));
+                ui.add(egui::DragValue::new(&mut g.meters_per_cell).range(0.1..=100.0).speed(0.05).suffix(format!(" {} / case", st.unit)));
+            });
+            ui.separator();
+            ui.heading("Pastilles d'état");
+            let pct = |v: f64, _| format!("{:.0} %", v * 100.0);
+            ui.horizontal(|ui| {
+                ui.label("🟢 à partir de");
+                ui.add(egui::DragValue::new(&mut th.healthy).range(0.0..=1.0).speed(0.01).custom_formatter(pct));
+                ui.label("🟠 à partir de");
+                ui.add(egui::DragValue::new(&mut th.wounded).range(0.0..=th.healthy).speed(0.01).custom_formatter(pct));
+            });
+            ui.label("En dessous : 🔴 ; 0 PV : gris ; mort : noir (manuel).");
+            ui.separator();
+            ui.heading("Écran joueurs (à l'ouverture de la session)");
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(&mut st.monitor).range(0..=8).prefix("écran n° "));
+                ui.checkbox(&mut st.fullscreen, "Plein écran");
+            });
+            ui.checkbox(&mut st.ruler_public, "Règle de mesure visible des joueurs");
+        });
+        self.settings_open = open;
+    }
+
     fn combat_panel(&mut self, ui: &mut egui::Ui) {
         let Campaign { scenes, characters, combat, thresholds, .. } = &mut self.campaign;
         let scene = &scenes[self.selected];
@@ -564,11 +612,6 @@ impl App {
             if ui.button("Fin du combat").clicked() {
                 end = true;
             }
-            ui.separator();
-            ui.label("Pastilles : vert ≥");
-            ui.add(egui::DragValue::new(&mut thresholds.healthy).range(0.0..=1.0).speed(0.01).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)));
-            ui.label("orange ≥");
-            ui.add(egui::DragValue::new(&mut thresholds.wounded).range(0.0..=thresholds.healthy).speed(0.01).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)));
         });
         let mut remove = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -634,6 +677,10 @@ impl App {
                     remove = Some(i);
                 }
             });
+            let title = if z.notes.is_empty() { "📝 Notes" } else { "📝 Notes ✓" };
+            egui::CollapsingHeader::new(title).id_salt(("zone-notes", i)).show(ui, |ui| {
+                ui.add(egui::TextEdit::multiline(&mut z.notes).desired_rows(3).hint_text("Trouvailles possibles, pièges… (MJ uniquement)"));
+            });
         }
         if let Some(i) = remove {
             scene.zones.remove(i);
@@ -648,12 +695,13 @@ impl App {
         let scene = &mut self.campaign.scenes[self.selected];
         ui.label("Visibles des joueurs, sauf case cochée (masqué).");
         let grid = scene.grid.clone();
+        let unit = &self.campaign.settings.unit;
         let mut remove = None;
         for (i, d) in scene.drawings.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut d.hidden, "").on_hover_text("Masqué pour les joueurs");
                 ui.color_edit_button_srgb(&mut d.color);
-                ui.label(d.shape.label(&grid));
+                ui.label(d.shape.label(&grid, unit));
                 if ui.small_button("🗑").clicked() {
                     remove = Some(i);
                 }
@@ -734,18 +782,9 @@ impl App {
         if scene.kind == SceneKind::Map {
             match self.tool {
                 Tool::Tokens => {
-                    // le jeton le plus haut sous le curseur, seulement sur les calques affichés en régie
-                    let hit = |scene: &Scene, p: Pos2| {
-                        let p = view.to_map(p);
-                        let r = scene.grid.px_per_cell * 0.5;
-                        let shown = |t: &Token| scene.layers.get(t.layer).is_some_and(|l| l.gm);
-                        let under = |t: &Token| (t.pos[0] - p[0]).hypot(t.pos[1] - p[1]) < r * t.size;
-                        let hits = scene.tokens.iter().enumerate().filter(|(_, t)| shown(t) && under(t));
-                        hits.max_by_key(|&(i, t)| (t.layer, i)).map(|(i, _)| i)
-                    };
                     let started = resp.drag_started_by(PointerButton::Primary);
                     if let Some(p) = pointer.filter(|_| started || resp.clicked()) {
-                        self.token = hit(scene, p);
+                        self.token = token_at(scene, view, p);
                         self.dragging = self.token.filter(|_| started);
                     }
                     if let (Some(i), Some(p)) = (self.dragging, pointer) {
@@ -770,7 +809,7 @@ impl App {
                     let close = resp.secondary_clicked() || (keys && ctx.input(|i| i.key_pressed(Key::Enter)));
                     if close && self.draft.len() >= 3 {
                         let name = format!("Zone {}", scene.zones.len() + 1);
-                        scene.zones.push(Zone { name, points: std::mem::take(&mut self.draft), revealed: false });
+                        scene.zones.push(Zone { name, points: std::mem::take(&mut self.draft), ..Default::default() });
                     }
                     if keys && ctx.input(|i| i.key_pressed(Key::Escape)) {
                         self.draft.clear();
@@ -832,9 +871,18 @@ impl App {
             let r = scene.grid.px_per_cell * t.size * view.scale * 0.5 + 3.0;
             painter.circle_stroke(view.to_screen(t.pos), r, Stroke::new(2.0, Color32::YELLOW));
         }
-        draw_overlay(&painter, view, &scene.grid, &overlay(self.ruler, self.ping, &ctx));
+        let unit = &self.campaign.settings.unit;
+        draw_overlay(&painter, view, &scene.grid, unit, &overlay(self.ruler, self.ping, &ctx));
+        // notes MJ sous le curseur (jeton d'abord, sinon zone) : régie uniquement
+        if let Some(h) = resp.hover_pos().filter(|_| !ctx.input(|i| i.pointer.any_down())) {
+            let token_note = token_at(scene, view, h).map(|i| &scene.tokens[i].notes).filter(|n| !n.is_empty());
+            let zone_note = || fog::zone_at(&scene.zones, view.to_map(h)).map(|i| &scene.zones[i].notes).filter(|n| !n.is_empty());
+            if let Some(note) = token_note.or_else(zone_note) {
+                note_box(&painter, resp.rect, h, note);
+            }
+        }
         if let Some(d) = self.drawing.and_then(|i| scene.drawings.get(i)) {
-            let label = d.shape.label(&scene.grid);
+            let label = d.shape.label(&scene.grid, unit);
             if let Some(h) = resp.hover_pos() {
                 painter.text(h + Vec2::new(14.0, -14.0), egui::Align2::LEFT_BOTTOM, label, egui::FontId::proportional(16.0), Color32::WHITE);
             }
@@ -870,6 +918,7 @@ impl App {
             None => (c.scenes[self.selected].clone(), c.characters.clone(), c.combat.clone()),
         };
         let thresholds = c.thresholds.clone();
+        let unit = c.settings.unit.clone();
         let blackout = s.blackout;
         let mut vb = egui::ViewportBuilder::default().with_title("Écran joueurs").with_inner_size([900.0, 650.0]);
         if s.fullscreen {
@@ -884,7 +933,7 @@ impl App {
                 let view = View::fit(resp.rect, assets.map_size(ui.ctx(), &scene), 1.0, Vec2::ZERO);
                 let roster = Roster { chars: &characters, thresholds: &thresholds };
                 draw_scene(&painter, view, &scene, roster, assets, false);
-                draw_overlay(&painter, view, &scene.grid, &overlay);
+                draw_overlay(&painter, view, &scene.grid, &unit, &overlay);
                 if let Some(combat) = &combat {
                     draw_initiative(&painter, resp.rect, combat, &scene, roster);
                 }
@@ -895,6 +944,29 @@ impl App {
             self.session = None;
         }
     }
+}
+
+/// Le jeton le plus haut sous `p` (écran), seulement sur les calques affichés en régie.
+fn token_at(scene: &Scene, view: View, p: Pos2) -> Option<usize> {
+    let p = view.to_map(p);
+    let r = scene.grid.px_per_cell * 0.5;
+    let shown = |t: &Token| scene.layers.get(t.layer).is_some_and(|l| l.gm);
+    let under = |t: &Token| (t.pos[0] - p[0]).hypot(t.pos[1] - p[1]) < r * t.size;
+    let hits = scene.tokens.iter().enumerate().filter(|(_, t)| shown(t) && under(t));
+    hits.max_by_key(|&(i, t)| (t.layer, i)).map(|(i, _)| i)
+}
+
+/// Encadré de note près du curseur, gardé dans la zone visible.
+fn note_box(painter: &egui::Painter, area: egui::Rect, at: Pos2, text: &str) {
+    let galley = painter.layout(text.to_owned(), egui::FontId::proportional(15.0), Color32::WHITE, 320.0);
+    let size = galley.size() + Vec2::splat(16.0);
+    let mut min = at + Vec2::new(16.0, 16.0);
+    min.x = min.x.min(area.right() - size.x).max(area.left());
+    min.y = min.y.min(area.bottom() - size.y).max(area.top());
+    let rect = egui::Rect::from_min_size(min, size);
+    painter.rect_filled(rect, 6.0, Color32::from_rgba_unmultiplied(30, 25, 10, 235));
+    painter.rect_stroke(rect, 6.0, Stroke::new(1.0, Color32::from_rgb(230, 190, 90)), egui::StrokeKind::Inside);
+    painter.galley(rect.min + Vec2::splat(8.0), galley, Color32::WHITE);
 }
 
 /// Règle et ping en cours, avec l'âge du ping.
@@ -943,6 +1015,7 @@ impl eframe::App for App {
         egui::Panel::bottom("combat").resizable(true).default_size(160.0).show(ui, |ui| self.combat_panel(ui));
         egui::CentralPanel::default().show(ui, |ui| self.map_editor(ui));
         self.sheets_window(&ctx);
+        self.settings_window(&ctx);
         self.player_window(&ctx);
 
         // une modification n'est validée (historique + sauvegarde auto) qu'une fois la souris relâchée

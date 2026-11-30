@@ -1,9 +1,11 @@
 # DND-HUD-manager — Rapport de cadrage (brainstorming)
 
 > Date : 2026-11-30 · Dépôt cible : https://github.com/Hihthei/DND-HUD-manager
-> Statut : **v1 en cours — jalons M1 (fondations), M2 (calques, zones, brouillard) M3 (règle, dessins, gabarits, ping) et M4 (fiches, initiative, pastilles, états, jets contre la mort) implémentés.** Conception : [`docs/superpowers/specs/2026-11-30-dnd-hud-manager-design.md`](docs/superpowers/specs/2026-11-30-dnd-hud-manager-design.md).
+> Statut : **v1 terminée (jalons M1 à M5).** Conception : [`docs/superpowers/specs/2026-11-30-dnd-hud-manager-design.md`](docs/superpowers/specs/2026-11-30-dnd-hud-manager-design.md).
 >
 > Lancer : `cargo run -- <dossier_de_campagne>` (créé s'il n'existe pas ; sans argument : campagne en mémoire, puis « Enregistrer sous… »). Tests : `cargo test`.
+>
+> Publier une version (exécutables Windows / Linux / macOS dans les releases GitHub) : `git tag v1.0.0 && git push origin v1.0.0`.
 
 ---
 
