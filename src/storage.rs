@@ -9,6 +9,11 @@ pub fn load(dir: &Path) -> io::Result<Campaign> {
     let text = std::fs::read_to_string(dir.join(FILE))?;
     let mut c: Campaign = serde_json::from_str(&text).map_err(io::Error::other)?;
     c.normalize();
+    // shortcut: taille du fichier, pas de la texture (différente seulement au-delà de la taille max GPU, ~16k px)
+    c.migrate_layer_images(|s| {
+        let size = s.image.as_ref().and_then(|rel| image::image_dimensions(dir.join(rel)).ok());
+        size.map_or(crate::render::BLANK.into(), |(w, h)| [w as f32, h as f32])
+    });
     Ok(c)
 }
 

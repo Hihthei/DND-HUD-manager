@@ -77,6 +77,38 @@ impl Campaign {
         }
     }
 
+    /// Range la scène `i` à la fin du dossier `folder` (en fin de liste si le dossier n'existe pas) et renvoie sa nouvelle position.
+    pub fn move_to_folder(&mut self, i: usize, folder: &str) -> usize {
+        let mut scene = self.scenes.remove(i);
+        scene.folder = folder.into();
+        let at = self.scenes.iter().rposition(|s| s.folder == folder).map_or(self.scenes.len(), |j| j + 1);
+        self.scenes.insert(at, scene);
+        at
+    }
+
+    /// Renomme un dossier, sauf vers un nom vide ou déjà pris (les dossiers ne fusionnent pas).
+    pub fn rename_folder(&mut self, old: &str, new: &str) -> bool {
+        if new.is_empty() || self.scenes.iter().any(|s| s.folder == new) {
+            return false;
+        }
+        self.scenes.iter_mut().filter(|s| s.folder == old).for_each(|s| s.folder = new.into());
+        true
+    }
+
+    /// v1 → v2 : l'image plein cadre d'un calque devient un décor de la taille de la carte (`map_size` en pixels).
+    pub fn migrate_layer_images(&mut self, map_size: impl Fn(&Scene) -> [f32; 2]) {
+        for scene in &mut self.scenes {
+            let [w, h] = map_size(scene);
+            for li in (0..scene.layers.len()).rev() {
+                let Some(image) = scene.layers[li].image.take() else { continue };
+                let name = image.rsplit('/').next().unwrap_or("Décor").to_owned();
+                let size = w / scene.grid.px_per_cell;
+                let t = Token { name, pos: [w / 2.0, h / 2.0], size, layer: li, image: Some(image), decor: true, ..Default::default() };
+                scene.tokens.insert(0, t); // sous les jetons du calque, comme avant
+            }
+        }
+    }
+
     /// Répare ce qu'un fichier édité à la main pourrait casser : au moins une scène, un calque par scène.
     pub fn normalize(&mut self) {
         if self.scenes.is_empty() {
@@ -103,6 +135,8 @@ pub enum SceneKind {
 #[serde(default)]
 pub struct Scene {
     pub name: String,
+    /// Dossier de rangement (« Session 1 »…) ; vide = hors dossier. Les scènes d'un dossier se suivent.
+    pub folder: String,
     pub kind: SceneKind,
     /// Chemin relatif au dossier de campagne (ex. "images/taverne.png").
     pub image: Option<String>,
@@ -126,6 +160,7 @@ impl Scene {
     pub fn new(name: &str, kind: SceneKind) -> Self {
         Self {
             name: name.into(),
+            folder: String::new(),
             kind,
             image: None,
             grid: Grid::default(),
@@ -178,7 +213,8 @@ pub struct Layer {
     pub gm: bool,
     /// Affiché sur l'écran joueurs.
     pub players: bool,
-    /// Image de décor posée sur toute la carte (chemin relatif au dossier de campagne).
+    /// Ancienne image de décor plein cadre (v1), convertie en jeton décor au chargement.
+    #[serde(skip_serializing)]
     pub image: Option<String>,
 }
 
@@ -243,11 +279,15 @@ pub struct Token {
     pub character: Option<u32>,
     /// Aide-mémoire MJ (« ce coffre contient… »), jamais montré aux joueurs.
     pub notes: String,
+    /// Image (chemin relatif au dossier de campagne) : portrait rond, ou décor rectangulaire.
+    pub image: Option<String>,
+    /// Décor : image posée librement (proportions gardées, largeur = `size` cases), sans nom ni pastille.
+    pub decor: bool,
 }
 
 impl Default for Token {
     fn default() -> Self {
-        Self { name: "Jeton".into(), pos: [0.0, 0.0], color: [200, 60, 60], size: 1.0, hidden: false, layer: 0, character: None, notes: String::new() }
+        Self { name: "Jeton".into(), pos: [0.0, 0.0], color: [200, 60, 60], size: 1.0, hidden: false, layer: 0, character: None, notes: String::new(), image: None, decor: false }
     }
 }
 
@@ -268,6 +308,36 @@ mod tests {
         assert_eq!(g.snap([12.0, 49.0]), [35.0, 25.0]);
         assert_eq!(g.snap([5.0, 51.0]), [-15.0, 75.0]);
         assert_eq!(g.cells_between([35.0, 25.0], [185.0, 125.0]), 3.0); // 3 cases en x, 2 en y
+    }
+
+    #[test]
+    fn folders_stay_contiguous() {
+        let mut c = Campaign::default();
+        for (n, f) in [("A", "S1"), ("B", "S2"), ("C", "S1")] {
+            c.scenes.push(Scene { name: n.into(), folder: f.into(), ..Default::default() });
+        }
+        // [Scène 1, A(S1), B(S2), C(S1)] : C rejoint la fin de S1
+        assert_eq!(c.move_to_folder(3, "S1"), 3 - 1);
+        let names: Vec<_> = c.scenes.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Scène 1", "A", "C", "B"]);
+        assert_eq!(c.move_to_folder(0, "S3"), 3); // nouveau dossier : en fin de liste
+        assert!(!c.rename_folder("S1", "S2")); // pas de fusion
+        assert!(c.rename_folder("S1", "Session 1"));
+        assert_eq!(c.scenes.iter().filter(|s| s.folder == "Session 1").count(), 2);
+    }
+
+    #[test]
+    fn layer_image_becomes_decor() {
+        let mut c = Campaign::default();
+        c.scenes[0].tokens.push(Token::default());
+        c.scenes[0].layers[0].image = Some("images/murs.png".into());
+        c.migrate_layer_images(|_| [1000.0, 500.0]);
+        let s = &c.scenes[0];
+        assert_eq!(s.layers[0].image, None);
+        let d = &s.tokens[0];
+        assert!(d.decor && d.image.as_deref() == Some("images/murs.png"));
+        assert_eq!((d.pos, d.size, d.name.as_str()), ([500.0, 250.0], 20.0, "murs.png"));
+        assert!(serde_json::to_string(&s.layers[0]).unwrap().find("image").is_none());
     }
 
     #[test]
