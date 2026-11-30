@@ -5,7 +5,12 @@
 >
 > Lancer : `cargo run -- <dossier_de_campagne>` (créé s'il n'existe pas ; sans argument : campagne en mémoire, puis « Enregistrer sous… »). Tests : `cargo test`.
 >
-> Publier une version (exécutables Windows / Linux / macOS dans les releases GitHub) : `git tag v1.0.0 && git push origin v1.0.0`.
+> Publier une version (exécutables Windows / Linux / macOS dans les releases GitHub) : `git tag v1.0.0 && git push origin v1.0.0`. Dernière version : [v1.0.0](https://github.com/Hihthei/DND-HUD-manager/releases/tag/v1.0.0).
+>
+> Voir aussi : [§ 9 Écarts par rapport au plan d'origine](#9-écarts-par-rapport-au-plan-dorigine) · [§ 10 Suite : v2](#10-suite--v2) · [§ 11 Maintenance](#11-maintenance--nodejs-20-déprécié-dans-github-actions)
+
+> [!WARNING]
+> **Node.js 20 est déprécié sur GitHub Actions.** Les actions `actions/checkout@v4` et `actions/upload-artifact@v4` de nos workflows tournent encore sur Node.js 20 ; GitHub les force déjà sur Node.js 24 (avertissement à chaque exécution). À mettre à jour avant l'arrêt définitif — détails au [§ 11](#11-maintenance--nodejs-20-déprécié-dans-github-actions).
 
 ---
 
@@ -156,7 +161,7 @@ cd spikes/egui-two-windows && cargo run
 ```
 À tester : déplacer un jeton sur la régie → il bouge dans « Écran joueurs » ; décocher « masquer Gobelin » → il apparaît ; écran noir ; figer puis déplacer (l'écran joueurs ne bouge pas) ; avec un 2ᵉ écran, choisir son n° + « Plein écran joueurs ».
 
-## 7. Questions encore ouvertes (pour le document de conception)
+## 7. Questions encore ouvertes (pour le document de conception) — *tranchées, voir § 9*
 
 - Fiche 5e (2024) fixe + champs libres : suffisant pour la v1 ?
 - Format exact des gabarits de sorts (cercle, cône, ligne, cube — liste 5e) et s'ils sont visibles côté joueurs par défaut.
@@ -170,9 +175,86 @@ cd spikes/egui-two-windows && cargo run
 HUD-DND/
 ├── README.md                 ← ce rapport
 ├── Cargo.toml, src/          application (main, model, character, combat, fog, drawing, storage, render, sheet, app)
+├── .github/workflows/        CI (tests 3 OS) et release (exécutables sur tag v*)
 ├── docs/superpowers/specs/   document de conception
 ├── Open-VTT/                 source de référence (Godot, MIT) — hors dépôt git
 ├── adventurer-hud-src/       source de référence (Foundry JS, MIT) — hors dépôt git
 ├── godot-4.2.2/              binaire Godot — hors dépôt git
 └── spikes/egui-two-windows/  prototype jetable egui
 ```
+
+## 9. Écarts par rapport au plan d'origine
+
+Ce qui a été livré en v1 diffère du cadrage ci-dessus sur les points suivants. Le détail de chaque décision est dans le [document de conception](docs/superpowers/specs/2026-11-30-dnd-hud-manager-design.md) (§ 5 à 10).
+
+### 9.1 Changements de comportement
+
+| Sujet | Plan d'origine | Livré en v1 | Pourquoi |
+|---|---|---|---|
+| Édition en session | La régie « peut toujours tout éditer » | En session, la régie édite **la scène en direct** ; cliquer une autre scène l'envoie aux joueurs. Pour préparer une autre scène sans la montrer : **figer** l'écran joueurs d'abord. | Un seul état « scène sélectionnée = scène en direct », plus simple et sans risque de confusion. |
+| Règle « ajouté en session = masqué » (§ 2.2) | Tout ajout naît masqué | Vrai pour **jetons, calques, jetons dupliqués**. Exceptions : **dessins / gabarits visibles par défaut** (ce sont des « dessins de zone », mis à jour en direct) ; **zones de salle** toujours non dévoilées. | Un gabarit de sort sert à montrer la zone aux joueurs. |
+| Règle de mesure | Non précisé | **Masquée chez les joueurs par défaut**, case « Visible des joueurs » (et réglage par défaut). | Mesurer vers un ennemi masqué trahirait sa position. |
+| Brouillard « ce qui est révélé reste révélé » (§ 2.4) | Révélation définitive | Le MJ peut **recouvrir** une zone (re-clic) ou tout recouvrir ; le pinceau ne fait que dévoiler. | Corriger une erreur en direct ; Ctrl+Z reste disponible. |
+| Choix du moniteur (§ 7) | Sélection **par nom** | Sélection **par numéro** (écran n° 0, 1…). | egui n'expose pas la liste des écrans. |
+| Unité de distance (§ 2.3) | Mètres, défaut 1 m / case | **Mètres ou pieds** au choix (réglage), défaut 1 m / case. Le champ JSON garde son nom `meters_per_cell`. | « Tout paramétrable » ; compatibilité des fichiers. |
+| Gabarits (§ 7) | Cercle, cône, ligne, cube | Idem, **tailles arrondies à la case** ; un gabarit tracé **ne se déplace pas** (le supprimer et le redessiner). | Les sorts se comptent en cases ; simplicité. |
+| Écran joueurs | Non précisé | Affiche toujours **la carte entière** (pas de zoom ni de suivi). Le zoom n'existe que côté régie. | Suffisant pour les cartes de taille courante. |
+| Initiative côté joueurs (§ 2.8) | Ordre d'initiative affiché | Une créature n'y figure que si **l'un de ses jetons leur est visible** ; si toutes sont masquées, **l'encadré n'apparaît pas**. | Une embuscade ne doit pas se trahir. |
+| Figer l'écran joueurs (§ 2.9) | Fige l'affichage | Fige aussi **fiches et initiative** ; règle et ping ne passent pas. | Préparer en coulisses sans fuite. |
+| Jets contre la mort (§ 2.8) | Affichés | Affichés, et **un échec est ajouté automatiquement** quand un joueur au sol subit des dégâts ; des soins les remettent à zéro. La mort reste **manuelle**. | Règle 5e courante, évite un oubli. |
+| Durée des effets (§ 2.9) | Décompte à chaque tour | Décompte **au début de chaque tour de la créature concernée** ; l'état disparaît à 0. | Correspond à « jusqu'au début de son prochain tour ». |
+| Fiches (§ 2.7) | Structure 5e (2024) fixe + champs libres | Livré ainsi. Les fiches sont **au niveau de la campagne** ; **une fiche par monstre** (chaque gobelin a ses PV). Initiative = mod. DEX ; pas d'expertise sur les compétences. | Les PJ passent d'une scène à l'autre ; PV propres à chaque créature. |
+| Notes MJ « attachées à un objet » (§ 2.6) | Objet sur la carte | L'objet est **un jeton** (ex. jeton « Coffre ») portant une note ; lecture **au survol** dans la régie. | Pas de nouveau type d'élément à gérer. |
+| Seuils des pastilles | Paramétrables | Paramétrables dans **⚙ Réglages** (stockés dans `Campaign.thresholds`). | — |
+
+### 9.2 Choix techniques non prévus
+
+- **Format de données v1 (§ 2.4)** : le plan prévoyait que le format v1 contienne déjà la propriété de calque « bloque la vue » et la vision des personnages. **Non inclus** : ces champs seront ajoutés en v2 sans casser les campagnes existantes (tous les champs sont en `#[serde(default)]`).
+- **Calques** : chaque jeton porte l'**index** de son calque (les calques ne contiennent pas les jetons). Supprimer un calque **supprime ses jetons** (Ctrl+Z pour annuler). Un calque peut porter une **image de décor** couvrant toute la carte.
+- **Brouillard** : masque **raster** (≤ 512 px de côté, bords adoucis) recalculé seulement quand les zones ou le pinceau changent, plutôt qu'une géométrie vectorielle.
+- **Annuler** : instantanés de la campagne entière (200 niveaux), validés au relâchement de la souris. Limite connue : dans un champ texte, **chaque frappe** est une étape, et Ctrl+Z dans un champ texte n'agit pas sur l'historique.
+- **Robustesse des fichiers** : écriture atomique (`.tmp` puis renommage) ; un `campaign.json` illisible n'est **jamais écrasé** ; un fichier sans scène ou sans calque est réparé au chargement ; une image importée **n'écrase jamais** une autre image de même nom (suffixe `-2`).
+- **Dépendances** : `eframe` 0.37, `serde` / `serde_json`, `image` (PNG, JPEG, WebP), **`rfd`** (boîtes de dialogue fichiers, non prévu). L'exécutable Linux ne dépend que de la libc.
+- **Export (§ 1)** : GitHub Actions — tests sur Linux, Windows et macOS à chaque PR ; un tag `v*` publie Linux x86_64, Windows x86_64 (sans console) et **macOS arm64 uniquement, non signé** (Gatekeeper demande une autorisation au premier lancement ; pas de build Mac Intel).
+- **Spike** : `spikes/egui-two-windows/` est conservé pour référence ; il n'est plus utilisé.
+
+## 10. Suite : v2
+
+Objectif de la feuille de route (§ 3) : **vision automatique, initiative automatique, jets cachés MJ.**
+
+### 10.1 Vision automatique (cœur de la v2)
+1. **Format** : ajouter `blocks_view` aux calques et une **portée de vision** (et vision dans le noir) aux fiches ou aux jetons. Rétrocompatible (`serde(default)`).
+2. **Calque « solide »** : peindre au pinceau un **masque raster** sur un calque marqué « bloque la vue » (murs, rochers), en réutilisant le principe du masque de brouillard.
+3. **Calcul** : au **dépôt d'un jeton** joueur, lancer des rayons depuis le jeton contre le masque solide, dans la limite de sa portée ; la zone vue est ajoutée au brouillard dévoilé (ce qui est vu reste vu, comme le pinceau).
+4. **Combinaison** avec le brouillard manuel v1 (zones et pinceau restent disponibles) ; option pour masquer ce qui n'est plus vu « en direct ».
+5. Plus tard : murs vectoriels et **portes** (ouvrir / fermer), référence Open-VTT `draw.gd` (`create_or_enable_light`, `create_or_enable_shadow`).
+
+### 10.2 Initiative automatique
+- Bouton « Lancer l'initiative » : d20 + bonus d'initiative pour les **monstres / PNJ**, saisie manuelle conservée pour les joueurs ; tri automatique ; départage des égalités.
+
+### 10.3 Jets cachés MJ
+- Lanceur de dés dans la régie (notation `1d20+5`, `8d6`…), avantage / désavantage, historique visible du MJ seul ; raccourcis depuis la fiche (sauvegardes, compétences, perception).
+
+### 10.4 Dette à traiter (raccourcis pris en v1)
+- **Node.js 20 déprécié dans les workflows** — voir § 11 (prioritaire, avant l'arrêt par GitHub).
+- Choix de l'écran joueurs **par nom** au lieu du numéro.
+- Annuler : regrouper les frappes d'un même champ texte en une seule étape.
+- Déplacer / redimensionner un gabarit déjà tracé ; désactiver l'arrondi à la case.
+- Zoom / suivi sur l'écran joueurs pour les grandes cartes.
+- Raccourci clavier pour « Tour suivant ».
+- Build macOS Intel et signature / notarisation macOS.
+- Installer `clippy` en local et l'ajouter à la CI.
+
+La **v3** (perception passive : DD sur les zones, alerte discrète quand un jeton entre) s'appuiera sur les zones et notes de la v1.
+
+## 11. Maintenance : Node.js 20 déprécié dans GitHub Actions
+
+> [!WARNING]
+> Lors de la release v1.0.0, GitHub a signalé : *« Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: `actions/checkout@v4`, `actions/upload-artifact@v4`. »*
+
+- **Aujourd'hui** : rien n'est cassé, les workflows passent (GitHub exécute ces actions sous Node.js 24 d'office).
+- **Risque** : quand GitHub retirera complètement Node.js 20, des actions qui ne supportent pas Node.js 24 pourraient échouer et bloquer la CI et les releases.
+- **Fichiers concernés** : `.github/workflows/ci.yml` (`actions/checkout@v4`) et `.github/workflows/release.yml` (`actions/checkout@v4`, `actions/upload-artifact@v4`, et à vérifier : `actions/download-artifact@v4`, `dtolnay/rust-toolchain`, `Swatinem/rust-cache@v2`).
+- **Correctif** : passer chaque action à sa version majeure qui cible Node.js 24, puis vérifier qu'aucun avertissement ne reste sur une exécution de la CI et sur une release de test.
+- Référence : <https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/>
+
