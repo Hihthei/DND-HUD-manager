@@ -9,6 +9,7 @@ Un seul exécutable, un seul état en mémoire, deux fenêtres :
 ```
 main.rs      lancement (dossier de campagne optionnel en argument)
 model.rs     données de campagne (serde, sans dépendance egui) + règles pures (accroche, pastilles…)
+fog.rs       zones de salle + masque de brouillard (sans egui)
 storage.rs   dossier de campagne : campaign.json + images/ ; écriture atomique
 render.rs    dessin d'une scène (partagé régie / joueurs, filtré par `gm: bool`)
 app.rs       régie (fenêtre principale) + écran joueurs (`show_viewport_immediate`)
@@ -54,7 +55,16 @@ Historique par instantanés de la campagne entière (Ctrl+Z / Ctrl+Y, 200 niveau
 | Jalon | Contenu |
 |---|---|
 | **M1 Fondations** | Modèle + stockage + autosave + undo ; scènes image/carte ; import d'image ; grille auto (px/case, m/case) ; jetons glisser-déposer avec accroche ; masqué par défaut en session ; écran joueurs, écran noir, figer, plein écran ; liste de scènes, direct + aperçu suivante. |
-| M2 Calques & brouillard | Calques (visible MJ / visible joueurs, propriété « bloque la vue » prévue pour v2) ; zones de salle polygonales ; brouillard manuel révélé par zone + pinceau ; zoom/déplacement de la vue régie. |
+| **M2 Calques & brouillard** | Calques (visible MJ / visible joueurs, image de décor) ; zones de salle polygonales ; brouillard manuel révélé par zone + pinceau ; zoom/déplacement de la vue régie. |
 | M3 Outils de table | Règle de mesure ; dessin main levée ; gabarits ; ping. |
 | M4 Combat | Fiches 5e + inventaire ; initiative manuelle ; pastilles d'état (seuils réglables) ; jets contre la mort ; états sur jetons ; rounds + durées d'effets. |
 | M5 Notes MJ & finitions | Notes sur objets et zones ; réglages ; export multiplateforme. |
+
+## 7. Décisions du jalon M2
+
+- **Calques** : liste ordonnée par scène (toujours ≥ 1). Chaque jeton porte l'index de son calque ; déplacer ou supprimer un calque remet les index à jour (supprimer un calque supprime ses jetons, comme un logiciel d'image — Ctrl+Z en cas d'erreur). Un calque peut porter une **image de décor** couvrant toute la carte (changement de terrain préparé, masqué jusqu'à révélation).
+- Un jeton est visible des joueurs si **ni lui ni son calque** ne sont masqués. Un calque créé en session naît masqué pour les joueurs.
+- La propriété « bloque la vue » (v2) n'est pas encore dans le format : l'ajouter plus tard est rétrocompatible (`serde(default)`).
+- **Brouillard** : masque raster (≤ 512 px de côté, filtrage linéaire = bords adoucis) recalculé seulement quand zones / pinceau changent. Opaque côté joueurs, semi-transparent côté régie. Dessiné au-dessus des jetons : un jeton dans le noir reste invisible.
+- **Outils de la régie** : Jetons (glisser, clic droit = ajouter), Zone (clics = sommets, clic droit / Entrée = fermer, Échap = annuler), Brouillard (clic dans une zone = dévoiler / recouvrir, glisser = pinceau). Molette = zoom sous le curseur, clic molette = déplacer. L'écran joueurs montre toujours la carte entière.
+- Un fichier édité à la main sans scène ou sans calque est réparé au chargement.

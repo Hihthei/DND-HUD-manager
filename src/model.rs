@@ -1,4 +1,5 @@
 //! Données de campagne : sérialisables, sans dépendance à egui.
+use crate::fog::{Fog, Zone};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -11,6 +12,20 @@ pub struct Campaign {
 impl Default for Campaign {
     fn default() -> Self {
         Self { name: "Nouvelle campagne".into(), scenes: vec![Scene::new("Scène 1", SceneKind::Map)] }
+    }
+}
+
+impl Campaign {
+    /// Répare ce qu'un fichier édité à la main pourrait casser : au moins une scène, un calque par scène.
+    pub fn normalize(&mut self) {
+        if self.scenes.is_empty() {
+            self.scenes.push(Scene::default());
+        }
+        for s in &mut self.scenes {
+            if s.layers.is_empty() {
+                s.layers.push(Layer::new("Jetons", false));
+            }
+        }
     }
 }
 
@@ -31,7 +46,11 @@ pub struct Scene {
     /// Chemin relatif au dossier de campagne (ex. "images/taverne.png").
     pub image: Option<String>,
     pub grid: Grid,
+    /// Dessinés dans l'ordre (le dernier au-dessus). Toujours au moins un.
+    pub layers: Vec<Layer>,
     pub tokens: Vec<Token>,
+    pub zones: Vec<Zone>,
+    pub fog: Fog,
 }
 
 impl Default for Scene {
@@ -42,7 +61,68 @@ impl Default for Scene {
 
 impl Scene {
     pub fn new(name: &str, kind: SceneKind) -> Self {
-        Self { name: name.into(), kind, image: None, grid: Grid::default(), tokens: Vec::new() }
+        Self {
+            name: name.into(),
+            kind,
+            image: None,
+            grid: Grid::default(),
+            layers: vec![Layer::new("Jetons", false)],
+            tokens: Vec::new(),
+            zones: Vec::new(),
+            fog: Fog::default(),
+        }
+    }
+
+    /// Visible sur l'écran joueurs : ni masqué, ni sur un calque masqué (ou inconnu).
+    pub fn token_visible_to_players(&self, t: &Token) -> bool {
+        !t.hidden && self.layers.get(t.layer).is_some_and(|l| l.players)
+    }
+
+    /// Échange deux calques en gardant chaque jeton sur son calque.
+    pub fn swap_layers(&mut self, a: usize, b: usize) {
+        self.layers.swap(a, b);
+        for t in &mut self.tokens {
+            t.layer = if t.layer == a { b } else if t.layer == b { a } else { t.layer };
+        }
+    }
+
+    /// Supprime un calque et ses jetons (comme un logiciel d'image). Garde au moins un calque.
+    pub fn remove_layer(&mut self, i: usize) {
+        if self.layers.len() <= 1 {
+            return;
+        }
+        self.layers.remove(i);
+        self.tokens.retain(|t| t.layer != i);
+        for t in &mut self.tokens {
+            if t.layer > i {
+                t.layer -= 1;
+            }
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Layer {
+    pub name: String,
+    /// Affiché dans la régie.
+    pub gm: bool,
+    /// Affiché sur l'écran joueurs.
+    pub players: bool,
+    /// Image de décor posée sur toute la carte (chemin relatif au dossier de campagne).
+    pub image: Option<String>,
+}
+
+impl Default for Layer {
+    fn default() -> Self {
+        Self::new("Calque", false)
+    }
+}
+
+impl Layer {
+    /// Règle « Studio OBS » : un calque créé en session naît masqué pour les joueurs.
+    pub fn new(name: &str, in_session: bool) -> Self {
+        Self { name: name.into(), gm: true, players: !in_session, image: None }
     }
 }
 
@@ -82,18 +162,20 @@ pub struct Token {
     pub size: f32,
     /// Masqué = invisible sur l'écran joueurs.
     pub hidden: bool,
+    /// Index du calque dans `Scene::layers`.
+    pub layer: usize,
 }
 
 impl Default for Token {
     fn default() -> Self {
-        Self { name: "Jeton".into(), pos: [0.0, 0.0], color: [200, 60, 60], size: 1.0, hidden: false }
+        Self { name: "Jeton".into(), pos: [0.0, 0.0], color: [200, 60, 60], size: 1.0, hidden: false, layer: 0 }
     }
 }
 
 impl Token {
     /// Règle « Studio OBS » : ce qui est ajouté en session naît masqué.
-    pub fn new(name: &str, pos: [f32; 2], in_session: bool) -> Self {
-        Self { name: name.into(), pos, hidden: in_session, ..Default::default() }
+    pub fn new(name: &str, pos: [f32; 2], layer: usize, in_session: bool) -> Self {
+        Self { name: name.into(), pos, layer, hidden: in_session, ..Default::default() }
     }
 }
 
@@ -110,8 +192,27 @@ mod tests {
 
     #[test]
     fn session_tokens_are_born_hidden() {
-        assert!(Token::new("Gobelin", [0.0, 0.0], true).hidden);
-        assert!(!Token::new("Gobelin", [0.0, 0.0], false).hidden);
+        assert!(Token::new("Gobelin", [0.0, 0.0], 0, true).hidden);
+        assert!(!Token::new("Gobelin", [0.0, 0.0], 0, false).hidden);
+        assert!(!Layer::new("Embuscade", true).players);
+    }
+
+    #[test]
+    fn layers_keep_their_tokens() {
+        let mut s = Scene::new("A", SceneKind::Map);
+        s.layers.push(Layer::new("Ennemis", false));
+        s.layers.push(Layer::new("Décor", false));
+        s.tokens = (0..3).map(|l| Token::new(&format!("t{l}"), [0.0; 2], l, false)).collect();
+        s.swap_layers(0, 2);
+        assert_eq!(s.tokens.iter().map(|t| t.layer).collect::<Vec<_>>(), [2, 1, 0]);
+        s.remove_layer(1); // « Ennemis » et son jeton t1
+        assert_eq!(s.tokens.iter().map(|t| (t.name.as_str(), t.layer)).collect::<Vec<_>>(), [("t0", 1), ("t2", 0)]);
+        s.layers[1].players = false;
+        assert!(!s.token_visible_to_players(&s.tokens[0]));
+        assert!(s.token_visible_to_players(&s.tokens[1]));
+        s.remove_layer(0);
+        s.remove_layer(0); // le dernier calque reste
+        assert_eq!(s.layers.len(), 1);
     }
 
     #[test]
@@ -122,5 +223,9 @@ mod tests {
         // une campagne d'une version antérieure (champs absents) reste lisible
         let old: Campaign = serde_json::from_str(r#"{"scenes":[{"name":"A"}]}"#).unwrap();
         assert_eq!(old.scenes[0].grid, Grid::default());
+        assert_eq!(old.scenes[0].layers.len(), 1); // les scènes M1 reçoivent un calque par défaut
+        let mut broken: Campaign = serde_json::from_str(r#"{"scenes":[]}"#).unwrap();
+        broken.normalize();
+        assert_eq!(broken.scenes.len(), 1);
     }
 }
