@@ -1,8 +1,11 @@
 mod app;
+mod character;
+mod combat;
 mod drawing;
 mod fog;
 mod model;
 mod render;
+mod sheet;
 mod storage;
 
 use std::path::PathBuf;
