@@ -1,17 +1,28 @@
 //! Régie (fenêtre principale) + écran joueurs (2ᵉ fenêtre, même état, rendu filtré).
+use crate::character::{Character, signed};
+use crate::combat::Combat;
 use crate::drawing::{Drawing, ShapeKind};
 use crate::fog::{self, Zone};
 use crate::model::{Campaign, Layer, Scene, SceneKind, Token};
-use crate::render::{Assets, Overlay, PING_SECONDS, View, draw_overlay, draw_scene};
+use crate::render::{Assets, Overlay, PING_SECONDS, Roster, View, draw_initiative, draw_overlay, draw_scene, health_dot};
+use crate::sheet;
 use crate::storage;
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, PointerButton, Pos2, Sense, Shape, Stroke, Vec2};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 const UNDO_LIMIT: usize = 200;
 
+/// Instantané montré aux joueurs pendant que la régie prépare en coulisses.
+struct Frozen {
+    scene: Scene,
+    characters: Vec<Character>,
+    combat: Option<Combat>,
+}
+
 struct Session {
     /// `Some` = écran joueurs figé sur cet instantané.
-    frozen: Option<Scene>,
+    frozen: Option<Frozen>,
     blackout: bool,
     monitor: usize,
     fullscreen: bool,
@@ -71,6 +82,11 @@ pub struct App {
     assets: Assets,
     session: Option<Session>,
     status: String,
+    /// Fiche affichée dans la fenêtre « Fiches ».
+    sheet: Option<u32>,
+    sheet_open: bool,
+    /// Saisie rapide des PV en cours, par fiche.
+    hp_input: HashMap<u32, String>,
 }
 
 impl App {
@@ -97,6 +113,9 @@ impl App {
             cam: Camera { scene: 0, zoom: 1.0, pan: Vec2::ZERO },
             session: None,
             status,
+            sheet: None,
+            sheet_open: false,
+            hp_input: HashMap::new(),
         }
     }
 
@@ -210,6 +229,10 @@ impl App {
                 self.session = Some(Session { frozen: None, blackout: false, monitor: 0, fullscreen: false, ruler_public: false });
             }
             ui.separator();
+            if ui.selectable_label(self.sheet_open, "📜 Fiches").clicked() {
+                self.sheet_open = !self.sheet_open;
+            }
+            ui.separator();
             ui.label(&self.status);
         });
     }
@@ -260,7 +283,11 @@ impl App {
         ui.checkbox(&mut s.blackout, "Écran noir");
         let mut freeze = s.frozen.is_some();
         if ui.checkbox(&mut freeze, "Figer l'écran joueurs").changed() {
-            s.frozen = freeze.then(|| self.campaign.scenes[self.selected].clone());
+            s.frozen = freeze.then(|| Frozen {
+                scene: self.campaign.scenes[self.selected].clone(),
+                characters: self.campaign.characters.clone(),
+                combat: self.campaign.combat.clone(),
+            });
         }
         ui.horizontal(|ui| {
             ui.add(egui::DragValue::new(&mut s.monitor).range(0..=8).prefix("écran n° "));
@@ -273,7 +300,8 @@ impl App {
         if has_next {
             let scene = &self.campaign.scenes[next];
             let view = View::fit(rect, self.assets.map_size(ui.ctx(), scene), 1.0, Vec2::ZERO);
-            draw_scene(&ui.painter_at(rect), view, scene, &mut self.assets, false);
+            let roster = Roster { chars: &self.campaign.characters, thresholds: &self.campaign.thresholds };
+            draw_scene(&ui.painter_at(rect), view, scene, roster, &mut self.assets, false);
         }
     }
 
@@ -369,11 +397,14 @@ impl App {
         if self.session.is_some() {
             ui.label("En session, les ajouts naissent masqués.");
         }
+        let chars = &self.campaign.characters;
+        let name_of = |t: &Token| t.character.and_then(|id| chars.iter().find(|c| c.id == id)).map_or(t.name.clone(), |c| c.name.clone());
         let mut select = None;
         for (i, t) in scene.tokens.iter_mut().enumerate() {
+            let name = name_of(t);
             ui.horizontal(|ui| {
                 ui.checkbox(&mut t.hidden, "").on_hover_text("Masqué pour les joueurs");
-                if ui.selectable_label(self.token == Some(i), &t.name).clicked() {
+                if ui.selectable_label(self.token == Some(i), name).clicked() {
                     select = Some(i);
                 }
             });
@@ -397,9 +428,194 @@ impl App {
             }
         });
         ui.checkbox(&mut t.hidden, "Masqué pour les joueurs");
-        if ui.button("🗑 Supprimer le jeton").clicked() {
-            scene.tokens.remove(i);
-            self.token = None;
+
+        // fiche liée : nom, PV et pastille viennent de la fiche
+        let linked = t.character;
+        let current = linked.and_then(|id| chars.iter().find(|c| c.id == id)).map_or("(aucune fiche)".to_owned(), |c| c.name.clone());
+        let mut link = linked;
+        egui::ComboBox::from_id_salt("token-sheet").selected_text(current).show_ui(ui, |ui| {
+            ui.selectable_value(&mut link, None, "(aucune fiche)");
+            for c in chars {
+                ui.selectable_value(&mut link, Some(c.id), &c.name);
+            }
+        });
+        t.character = link;
+        let mut action = None;
+        ui.horizontal_wrapped(|ui| {
+            match linked {
+                None if ui.button("Créer une fiche").clicked() => action = Some("create"),
+                Some(id) if ui.button("Ouvrir la fiche").clicked() => {
+                    self.sheet = Some(id);
+                    self.sheet_open = true;
+                }
+                _ => {}
+            }
+            if ui.button("Dupliquer").on_hover_text("Copie le jeton (et la fiche d'un monstre, avec ses propres PV)").clicked() {
+                action = Some("duplicate");
+            }
+            if ui.button("🗑 Supprimer le jeton").clicked() {
+                action = Some("delete");
+            }
+        });
+        let in_session = self.session.is_some();
+        match action {
+            Some("create") => {
+                let name = self.campaign.scenes[self.selected].tokens[i].name.clone();
+                let id = self.campaign.add_character(Character::new(0, &name, false));
+                self.campaign.scenes[self.selected].tokens[i].character = Some(id);
+                self.sheet = Some(id);
+                self.sheet_open = true;
+            }
+            Some("duplicate") => {
+                let mut copy = self.campaign.scenes[self.selected].tokens[i].clone();
+                copy.pos[0] += self.campaign.scenes[self.selected].grid.px_per_cell;
+                copy.hidden |= in_session; // règle « Studio OBS »
+                let monster = copy.character.and_then(|id| self.campaign.character(id)).filter(|c| !c.player).cloned();
+                if let Some(mut c) = monster {
+                    c.name = format!("{} {}", c.name, self.campaign.characters.len() + 1);
+                    c.hp = c.hp_max;
+                    c.conditions.clear();
+                    c.dead = false;
+                    copy.character = Some(self.campaign.add_character(c));
+                }
+                let tokens = &mut self.campaign.scenes[self.selected].tokens;
+                tokens.push(copy);
+                self.token = Some(tokens.len() - 1);
+            }
+            Some(_) => {
+                self.campaign.scenes[self.selected].tokens.remove(i);
+                self.token = None;
+            }
+            None => {}
+        }
+    }
+
+    fn sheets_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.sheet_open;
+        egui::Window::new("📜 Fiches").open(&mut open).default_width(420.0).vscroll(true).show(ctx, |ui| {
+            let c = &mut self.campaign;
+            ui.horizontal_wrapped(|ui| {
+                let current = self.sheet.and_then(|id| c.character(id)).map_or("Choisir…".to_owned(), |c| c.name.clone());
+                egui::ComboBox::from_id_salt("sheet-pick").selected_text(current).show_ui(ui, |ui| {
+                    for ch in &c.characters {
+                        let tag = if ch.player { "🧝" } else { "👹" };
+                        ui.selectable_value(&mut self.sheet, Some(ch.id), format!("{tag} {}", ch.name));
+                    }
+                });
+                if ui.button("+ Joueur").clicked() {
+                    self.sheet = Some(c.add_character(Character::new(0, "Personnage", true)));
+                }
+                if ui.button("+ Monstre / PNJ").clicked() {
+                    self.sheet = Some(c.add_character(Character::new(0, "Créature", false)));
+                }
+                if let Some(id) = self.sheet.filter(|&id| c.character(id).is_some()) {
+                    if ui.button("🗑").on_hover_text("Supprimer la fiche (détachée des jetons et de l'initiative)").clicked() {
+                        c.remove_character(id);
+                        self.sheet = None;
+                    }
+                }
+            });
+            ui.separator();
+            match self.sheet.and_then(|id| c.characters.iter_mut().find(|ch| ch.id == id)) {
+                Some(ch) => sheet::sheet_ui(ui, ch),
+                None => {
+                    ui.label("Aucune fiche sélectionnée.");
+                }
+            }
+        });
+        self.sheet_open = open;
+    }
+
+    fn combat_panel(&mut self, ui: &mut egui::Ui) {
+        let Campaign { scenes, characters, combat, thresholds, .. } = &mut self.campaign;
+        let scene = &scenes[self.selected];
+        let Some(fight) = combat else {
+            ui.horizontal(|ui| {
+                ui.strong("⚔ Combat");
+                if ui.button("Démarrer avec les jetons de la scène").clicked() {
+                    let mut fight = Combat::default();
+                    scene.tokens.iter().filter_map(|t| t.character).for_each(|id| fight.add(id));
+                    *combat = Some(fight);
+                }
+                ui.label("Les jetons doivent être liés à une fiche (inspecteur → Jetons).");
+            });
+            return;
+        };
+        let mut end = false;
+        ui.horizontal(|ui| {
+            ui.strong(format!("⚔ Round {}", fight.round));
+            if ui.button("Tour suivant ▶").clicked() {
+                fight.next_turn(characters);
+            }
+            if ui.button("Trier").on_hover_text("Par initiative décroissante").clicked() {
+                fight.sort();
+            }
+            let mut add = None;
+            egui::ComboBox::from_id_salt("combat-add").selected_text("+ Ajouter").show_ui(ui, |ui| {
+                for c in characters.iter().filter(|c| !fight.entries.iter().any(|e| e.character == c.id)) {
+                    if ui.selectable_label(false, &c.name).clicked() {
+                        add = Some(c.id);
+                    }
+                }
+            });
+            if let Some(id) = add {
+                fight.add(id);
+            }
+            if ui.button("Fin du combat").clicked() {
+                end = true;
+            }
+            ui.separator();
+            ui.label("Pastilles : vert ≥");
+            ui.add(egui::DragValue::new(&mut thresholds.healthy).range(0.0..=1.0).speed(0.01).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)));
+            ui.label("orange ≥");
+            ui.add(egui::DragValue::new(&mut thresholds.wounded).range(0.0..=thresholds.healthy).speed(0.01).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)));
+        });
+        let mut remove = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new("initiative").num_columns(8).striped(true).show(ui, |ui| {
+                for (i, e) in fight.entries.iter_mut().enumerate() {
+                    let Some(c) = characters.iter_mut().find(|c| c.id == e.character) else { continue };
+                    ui.label(if i == fight.turn { "▶" } else { "" });
+                    ui.add(egui::DragValue::new(&mut e.initiative).range(-10..=50))
+                        .on_hover_text(format!("Bonus d'initiative {}", signed(c.initiative_bonus())));
+                    ui.horizontal(|ui| {
+                        health_dot(ui.painter(), ui.cursor().min + Vec2::new(7.0, 9.0), 6.0, c.health(thresholds));
+                        ui.add_space(16.0);
+                        if ui.link(&c.name).on_hover_text(c.health(thresholds).label()).clicked() {
+                            self.sheet = Some(c.id);
+                            self.sheet_open = true;
+                        }
+                        if !scene.character_visible_to_players(c.id) {
+                            ui.weak("(masqué)").on_hover_text("Aucun jeton visible des joueurs dans cette scène");
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let temp = if c.temp_hp > 0 { format!(" +{}", c.temp_hp) } else { String::new() };
+                        ui.label(format!("PV {}/{}{temp}", c.hp, c.hp_max));
+                        let buf = self.hp_input.entry(c.id).or_default();
+                        let r = ui.add(egui::TextEdit::singleline(buf).desired_width(50.0).hint_text("-7 / +3"));
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            match c.apply_hp(buf) {
+                                Ok(()) => buf.clear(),
+                                Err(err) => self.status = err,
+                            }
+                        }
+                    });
+                    ui.label(format!("CA {}", c.ac));
+                    ui.vertical(|ui| sheet::conditions_ui(ui, c));
+                    sheet::death_ui(ui, c);
+                    if ui.small_button("✖").on_hover_text("Retirer du combat").clicked() {
+                        remove = Some(i);
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        if let Some(i) = remove {
+            fight.remove(i);
+        }
+        if end {
+            *combat = None;
         }
     }
 
@@ -610,7 +826,8 @@ impl App {
             }
         }
 
-        draw_scene(&painter, view, scene, &mut self.assets, true);
+        let roster = Roster { chars: &self.campaign.characters, thresholds: &self.campaign.thresholds };
+        draw_scene(&painter, view, scene, roster, &mut self.assets, true);
         if let Some(t) = self.token.and_then(|i| scene.tokens.get(i)) {
             let r = scene.grid.px_per_cell * t.size * view.scale * 0.5 + 3.0;
             painter.circle_stroke(view.to_screen(t.pos), r, Stroke::new(2.0, Color32::YELLOW));
@@ -647,7 +864,12 @@ impl App {
         }
         // figé = coulisses : rien d'éphémère ne passe chez les joueurs
         let overlay = if s.frozen.is_some() { Overlay::default() } else { overlay };
-        let scene = s.frozen.clone().unwrap_or_else(|| self.campaign.scenes[self.selected].clone());
+        let c = &self.campaign;
+        let (scene, characters, combat) = match &s.frozen {
+            Some(f) => (f.scene.clone(), f.characters.clone(), f.combat.clone()),
+            None => (c.scenes[self.selected].clone(), c.characters.clone(), c.combat.clone()),
+        };
+        let thresholds = c.thresholds.clone();
         let blackout = s.blackout;
         let mut vb = egui::ViewportBuilder::default().with_title("Écran joueurs").with_inner_size([900.0, 650.0]);
         if s.fullscreen {
@@ -660,8 +882,12 @@ impl App {
             painter.rect_filled(resp.rect, 0.0, Color32::BLACK);
             if !blackout {
                 let view = View::fit(resp.rect, assets.map_size(ui.ctx(), &scene), 1.0, Vec2::ZERO);
-                draw_scene(&painter, view, &scene, assets, false);
+                let roster = Roster { chars: &characters, thresholds: &thresholds };
+                draw_scene(&painter, view, &scene, roster, assets, false);
                 draw_overlay(&painter, view, &scene.grid, &overlay);
+                if let Some(combat) = &combat {
+                    draw_initiative(&painter, resp.rect, combat, &scene, roster);
+                }
             }
             closed = ui.ctx().input(|i| i.viewport().close_requested());
         });
@@ -714,7 +940,9 @@ impl eframe::App for App {
         egui::Panel::right("inspector").default_size(260.0).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| self.inspector(ui));
         });
+        egui::Panel::bottom("combat").resizable(true).default_size(160.0).show(ui, |ui| self.combat_panel(ui));
         egui::CentralPanel::default().show(ui, |ui| self.map_editor(ui));
+        self.sheets_window(&ctx);
         self.player_window(&ctx);
 
         // une modification n'est validée (historique + sauvegarde auto) qu'une fois la souris relâchée

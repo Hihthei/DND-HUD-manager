@@ -1,4 +1,6 @@
 //! Données de campagne : sérialisables, sans dépendance à egui.
+use crate::character::{Character, Thresholds};
+use crate::combat::Combat;
 use crate::drawing::Drawing;
 use crate::fog::{Fog, Zone};
 use serde::{Deserialize, Serialize};
@@ -8,15 +10,51 @@ use serde::{Deserialize, Serialize};
 pub struct Campaign {
     pub name: String,
     pub scenes: Vec<Scene>,
+    /// Fiches des personnages, monstres et PNJ (partagées par toutes les scènes).
+    pub characters: Vec<Character>,
+    pub combat: Option<Combat>,
+    pub thresholds: Thresholds,
 }
 
 impl Default for Campaign {
     fn default() -> Self {
-        Self { name: "Nouvelle campagne".into(), scenes: vec![Scene::new("Scène 1", SceneKind::Map)] }
+        Self {
+            name: "Nouvelle campagne".into(),
+            scenes: vec![Scene::new("Scène 1", SceneKind::Map)],
+            characters: Vec::new(),
+            combat: None,
+            thresholds: Thresholds::default(),
+        }
     }
 }
 
 impl Campaign {
+    pub fn character(&self, id: u32) -> Option<&Character> {
+        self.characters.iter().find(|c| c.id == id)
+    }
+
+    /// Ajoute une fiche avec un identifiant neuf et le renvoie.
+    pub fn add_character(&mut self, mut c: Character) -> u32 {
+        c.id = self.characters.iter().map(|c| c.id + 1).max().unwrap_or(1);
+        self.characters.push(c);
+        self.characters.last().unwrap().id
+    }
+
+    /// Supprime une fiche, la détache des jetons et la retire de l'initiative.
+    pub fn remove_character(&mut self, id: u32) {
+        self.characters.retain(|c| c.id != id);
+        for t in self.scenes.iter_mut().flat_map(|s| s.tokens.iter_mut()) {
+            if t.character == Some(id) {
+                t.character = None;
+            }
+        }
+        if let Some(combat) = &mut self.combat {
+            while let Some(i) = combat.entries.iter().position(|e| e.character == id) {
+                combat.remove(i);
+            }
+        }
+    }
+
     /// Répare ce qu'un fichier édité à la main pourrait casser : au moins une scène, un calque par scène.
     pub fn normalize(&mut self) {
         if self.scenes.is_empty() {
@@ -80,6 +118,11 @@ impl Scene {
     /// Visible sur l'écran joueurs : ni masqué, ni sur un calque masqué (ou inconnu).
     pub fn token_visible_to_players(&self, t: &Token) -> bool {
         !t.hidden && self.layers.get(t.layer).is_some_and(|l| l.players)
+    }
+
+    /// Une créature n'apparaît dans l'initiative des joueurs que si l'un de ses jetons leur est visible ici.
+    pub fn character_visible_to_players(&self, id: u32) -> bool {
+        self.tokens.iter().any(|t| t.character == Some(id) && self.token_visible_to_players(t))
     }
 
     /// Échange deux calques en gardant chaque jeton sur son calque.
@@ -173,11 +216,13 @@ pub struct Token {
     pub hidden: bool,
     /// Index du calque dans `Scene::layers`.
     pub layer: usize,
+    /// Fiche liée (`Character::id`) : nom, PV et pastille viennent de la fiche.
+    pub character: Option<u32>,
 }
 
 impl Default for Token {
     fn default() -> Self {
-        Self { name: "Jeton".into(), pos: [0.0, 0.0], color: [200, 60, 60], size: 1.0, hidden: false, layer: 0 }
+        Self { name: "Jeton".into(), pos: [0.0, 0.0], color: [200, 60, 60], size: 1.0, hidden: false, layer: 0, character: None }
     }
 }
 
@@ -205,6 +250,26 @@ mod tests {
         assert!(Token::new("Gobelin", [0.0, 0.0], 0, true).hidden);
         assert!(!Token::new("Gobelin", [0.0, 0.0], 0, false).hidden);
         assert!(!Layer::new("Embuscade", true).players);
+    }
+
+    #[test]
+    fn characters_link_tokens_and_combat() {
+        let mut c = Campaign::default();
+        let a = c.add_character(Character::new(0, "Gobelin", false));
+        let b = c.add_character(Character::new(0, "Gobelin 2", false));
+        assert_ne!(a, b);
+        let scene = &mut c.scenes[0];
+        scene.tokens.push(Token { character: Some(a), ..Default::default() });
+        scene.tokens.push(Token { character: Some(b), hidden: true, ..Default::default() });
+        assert!(scene.character_visible_to_players(a));
+        assert!(!scene.character_visible_to_players(b)); // jeton masqué : absent de l'initiative joueurs
+        let mut combat = Combat::default();
+        combat.add(a);
+        combat.add(b);
+        c.combat = Some(combat);
+        c.remove_character(a);
+        assert_eq!(c.scenes[0].tokens[0].character, None);
+        assert_eq!(c.combat.unwrap().entries.len(), 1);
     }
 
     #[test]

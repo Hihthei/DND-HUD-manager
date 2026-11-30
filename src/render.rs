@@ -1,4 +1,6 @@
 //! Dessin d'une scène, partagé entre la régie (`gm = true`) et l'écran joueurs.
+use crate::character::{Character, Health, Thresholds};
+use crate::combat::Combat;
 use crate::drawing::{self, Drawing};
 use crate::fog::{self, Zone};
 use crate::model::{Grid, Scene, SceneKind};
@@ -92,10 +94,38 @@ fn load_image(ctx: &egui::Context, dir: &Path, rel: &str) -> Option<TextureHandl
     Some(ctx.load_texture(rel, egui::ColorImage::from_rgba_unmultiplied(size, &rgba), Default::default()))
 }
 
+/// Fiches et seuils nécessaires pour nommer les jetons et colorer les pastilles.
+#[derive(Clone, Copy)]
+pub struct Roster<'a> {
+    pub chars: &'a [Character],
+    pub thresholds: &'a Thresholds,
+}
+
+impl Roster<'_> {
+    fn get(&self, id: Option<u32>) -> Option<&Character> {
+        self.chars.iter().find(|c| Some(c.id) == id)
+    }
+}
+
+pub fn health_color(h: Health) -> Color32 {
+    match h {
+        Health::Healthy => Color32::from_rgb(60, 180, 75),
+        Health::Wounded => Color32::from_rgb(240, 150, 30),
+        Health::Critical => Color32::from_rgb(220, 40, 40),
+        Health::Down => Color32::from_gray(140),
+        Health::Dead => Color32::BLACK,
+    }
+}
+
+/// Pastille d'état cerclée de blanc (lisible même noire sur fond sombre).
+pub fn health_dot(painter: &egui::Painter, c: Pos2, r: f32, h: Health) {
+    painter.circle(c, r, health_color(h), Stroke::new(1.5, Color32::WHITE));
+}
+
 const FULL_UV: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
 
 /// Dessine la scène. Côté joueurs (`gm = false`) rien de masqué n'est dessiné et le brouillard est opaque.
-pub fn draw_scene(painter: &egui::Painter, view: View, scene: &Scene, assets: &mut Assets, gm: bool) {
+pub fn draw_scene(painter: &egui::Painter, view: View, scene: &Scene, roster: Roster, assets: &mut Assets, gm: bool) {
     let ctx = painter.ctx().clone();
     match assets.image(&ctx, scene.image.as_deref()) {
         Some(t) => painter.image(t.id(), view.rect, FULL_UV, Color32::WHITE),
@@ -142,8 +172,14 @@ pub fn draw_scene(painter: &egui::Painter, view: View, scene: &Scene, assets: &m
             let col = Color32::from_rgb(red, green, blue);
             let col = if visible { col } else { col.gamma_multiply(0.35) };
             painter.circle(c, r, col, Stroke::new(2.0, Color32::WHITE));
+            let ch = roster.get(t.character);
+            if let Some(ch) = ch {
+                health_dot(painter, c + Vec2::new(r, -r) * 0.75, (r * 0.3).max(4.0), ch.health(roster.thresholds));
+            }
             if gm {
-                painter.text(c + Vec2::new(0.0, r + 2.0), egui::Align2::CENTER_TOP, &t.name, Default::default(), Color32::WHITE);
+                // la régie voit les PV chiffrés, jamais les joueurs
+                let label = ch.map_or(t.name.clone(), |ch| format!("{} {}/{}", ch.name, ch.hp, ch.hp_max));
+                painter.text(c + Vec2::new(0.0, r + 2.0), egui::Align2::CENTER_TOP, label, Default::default(), Color32::WHITE);
             }
         }
     }
@@ -225,5 +261,44 @@ pub fn draw_overlay(painter: &egui::Painter, view: View, grid: &Grid, o: &Overla
             let fade = (1.0 - t) * (1.0 - age / PING_SECONDS).max(0.0);
             painter.circle_stroke(c, cell * (0.3 + 1.5 * t), Stroke::new(4.0, HIGHLIGHT.gamma_multiply(fade)));
         }
+    }
+}
+
+/// Ordre d'initiative côté joueurs : seulement les créatures dont un jeton leur est visible, sans PV chiffrés.
+pub fn draw_initiative(painter: &egui::Painter, area: Rect, combat: &Combat, scene: &Scene, roster: Roster) {
+    let rows: Vec<(bool, &Character)> = combat
+        .entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| roster.get(Some(e.character)).map(|c| (i == combat.turn, c)))
+        .filter(|(_, c)| scene.character_visible_to_players(c.id))
+        .collect();
+    if rows.is_empty() {
+        return; // un combat contre des créatures toutes masquées ne doit pas trahir l'embuscade
+    }
+    let (row_h, font) = (28.0, egui::FontId::proportional(18.0));
+    let rect = Rect::from_min_size(area.min + Vec2::splat(12.0), Vec2::new(320.0, row_h * (rows.len() as f32 + 1.0) + 8.0));
+    painter.rect_filled(rect, 6.0, Color32::from_black_alpha(190));
+    let mut y = rect.top() + 4.0 + row_h / 2.0;
+    painter.text(Pos2::new(rect.left() + 10.0, y), egui::Align2::LEFT_CENTER, format!("Round {}", combat.round), font.clone(), HIGHLIGHT);
+    for (current, c) in rows {
+        y += row_h;
+        let x = rect.left() + 10.0;
+        if current {
+            painter.text(Pos2::new(x, y), egui::Align2::LEFT_CENTER, "▶", font.clone(), HIGHLIGHT);
+        }
+        let h = c.health(roster.thresholds);
+        health_dot(painter, Pos2::new(x + 26.0, y), 7.0, h);
+        let mut text = c.name.clone();
+        if h == Health::Down && c.player {
+            let [ok, ko] = c.death_saves.map(usize::from);
+            text += &format!("  {}{} {}{}", "✔".repeat(ok), "○".repeat(3 - ok.min(3)), "✖".repeat(ko), "○".repeat(3 - ko.min(3)));
+        }
+        let public: Vec<&str> = c.conditions.iter().filter(|k| k.public).map(|k| k.name.as_str()).collect();
+        if !public.is_empty() {
+            text += &format!("  · {}", public.join(", "));
+        }
+        let color = if current { Color32::WHITE } else { Color32::from_gray(210) };
+        painter.text(Pos2::new(x + 42.0, y), egui::Align2::LEFT_CENTER, text, font.clone(), color);
     }
 }

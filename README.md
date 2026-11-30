@@ -1,7 +1,7 @@
 # DND-HUD-manager — Rapport de cadrage (brainstorming)
 
 > Date : 2026-11-30 · Dépôt cible : https://github.com/Hihthei/DND-HUD-manager
-> Statut : **v1 en cours — jalons M1 (fondations), M2 (calques, zones, brouillard) et M3 (règle, dessins, gabarits, ping) implémentés.** Conception : [`docs/superpowers/specs/2026-11-30-dnd-hud-manager-design.md`](docs/superpowers/specs/2026-11-30-dnd-hud-manager-design.md).
+> Statut : **v1 en cours — jalons M1 (fondations), M2 (calques, zones, brouillard) M3 (règle, dessins, gabarits, ping) et M4 (fiches, initiative, pastilles, états, jets contre la mort) implémentés.** Conception : [`docs/superpowers/specs/2026-11-30-dnd-hud-manager-design.md`](docs/superpowers/specs/2026-11-30-dnd-hud-manager-design.md).
 >
 > Lancer : `cargo run -- <dossier_de_campagne>` (créé s'il n'existe pas ; sans argument : campagne en mémoire, puis « Enregistrer sous… »). Tests : `cargo test`.
 
@@ -167,7 +167,7 @@ cd spikes/egui-two-windows && cargo run
 ```
 HUD-DND/
 ├── README.md                 ← ce rapport
-├── Cargo.toml, src/          application (main, model, fog, drawing, storage, render, app)
+├── Cargo.toml, src/          application (main, model, character, combat, fog, drawing, storage, render, sheet, app)
 ├── docs/superpowers/specs/   document de conception
 ├── Open-VTT/                 source de référence (Godot, MIT) — hors dépôt git
 ├── adventurer-hud-src/       source de référence (Foundry JS, MIT) — hors dépôt git
