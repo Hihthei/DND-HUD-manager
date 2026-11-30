@@ -9,6 +9,7 @@ Un seul exécutable, un seul état en mémoire, deux fenêtres :
 ```
 main.rs      lancement (dossier de campagne optionnel en argument)
 model.rs     données de campagne (serde, sans dépendance egui) + règles pures (accroche, pastilles…)
+drawing.rs   dessins à main levée + gabarits de sorts (sans egui)
 fog.rs       zones de salle + masque de brouillard (sans egui)
 storage.rs   dossier de campagne : campaign.json + images/ ; écriture atomique
 render.rs    dessin d'une scène (partagé régie / joueurs, filtré par `gm: bool`)
@@ -56,7 +57,7 @@ Historique par instantanés de la campagne entière (Ctrl+Z / Ctrl+Y, 200 niveau
 |---|---|
 | **M1 Fondations** | Modèle + stockage + autosave + undo ; scènes image/carte ; import d'image ; grille auto (px/case, m/case) ; jetons glisser-déposer avec accroche ; masqué par défaut en session ; écran joueurs, écran noir, figer, plein écran ; liste de scènes, direct + aperçu suivante. |
 | **M2 Calques & brouillard** | Calques (visible MJ / visible joueurs, image de décor) ; zones de salle polygonales ; brouillard manuel révélé par zone + pinceau ; zoom/déplacement de la vue régie. |
-| M3 Outils de table | Règle de mesure ; dessin main levée ; gabarits ; ping. |
+| **M3 Outils de table** | Règle de mesure ; dessin main levée ; gabarits ; ping. |
 | M4 Combat | Fiches 5e + inventaire ; initiative manuelle ; pastilles d'état (seuils réglables) ; jets contre la mort ; états sur jetons ; rounds + durées d'effets. |
 | M5 Notes MJ & finitions | Notes sur objets et zones ; réglages ; export multiplateforme. |
 
@@ -68,3 +69,10 @@ Historique par instantanés de la campagne entière (Ctrl+Z / Ctrl+Y, 200 niveau
 - **Brouillard** : masque raster (≤ 512 px de côté, filtrage linéaire = bords adoucis) recalculé seulement quand zones / pinceau changent. Opaque côté joueurs, semi-transparent côté régie. Dessiné au-dessus des jetons : un jeton dans le noir reste invisible.
 - **Outils de la régie** : Jetons (glisser, clic droit = ajouter), Zone (clics = sommets, clic droit / Entrée = fermer, Échap = annuler), Brouillard (clic dans une zone = dévoiler / recouvrir, glisser = pinceau). Molette = zoom sous le curseur, clic molette = déplacer. L'écran joueurs montre toujours la carte entière.
 - Un fichier édité à la main sans scène ou sans calque est réparé au chargement.
+
+## 8. Décisions du jalon M3
+
+- **Règle** : extrémités accrochées au centre des cases, distance 5e (une diagonale = une case), affichée en mètres et en cases. Non sauvegardée. **Masquée chez les joueurs par défaut** (mesurer vers un ennemi masqué trahirait sa position) ; case « Visible des joueurs » en session.
+- **Dessins** (`Scene::drawings`) : main levée, cercle (rayon), cône (largeur = longueur), ligne (1 case de large), cube (carré aligné sur la grille). Tailles des gabarits arrondies à la case (au moins une). Visibles des joueurs par défaut, masquables ; dessinés au-dessus des jetons et sous le brouillard. Un tracé = une étape d'annulation.
+- **Ping** : clic avec l'outil Ping, ondes animées 2 s sur les deux écrans. Non sauvegardé.
+- Écran joueurs **figé** : ni règle ni ping n'y passent.
