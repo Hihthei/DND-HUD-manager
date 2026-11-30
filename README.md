@@ -1,8 +1,9 @@
 # DND-HUD-manager — Rapport de cadrage (brainstorming)
 
 > Date : 2026-11-30 · Dépôt cible : https://github.com/Hihthei/DND-HUD-manager
-> Statut : **cadrage terminé, approche choisie (A — Rust + egui), spike en cours de validation.**
-> Prochaine étape : valider le spike → écrire le document de conception (`docs/superpowers/specs/2026-11-30-dnd-hud-manager-design.md`) → plan d'implémentation.
+> Statut : **v1 en cours — jalon M1 (fondations) implémenté.** Conception : [`docs/superpowers/specs/2026-11-30-dnd-hud-manager-design.md`](docs/superpowers/specs/2026-11-30-dnd-hud-manager-design.md).
+>
+> Lancer : `cargo run -- <dossier_de_campagne>` (créé s'il n'existe pas ; sans argument : campagne en mémoire, puis « Enregistrer sous… »). Tests : `cargo test`.
 
 ---
 
@@ -166,8 +167,10 @@ cd spikes/egui-two-windows && cargo run
 ```
 HUD-DND/
 ├── README.md                 ← ce rapport
-├── Open-VTT/                 source de référence (Godot, MIT)
-├── adventurer-hud-src/       source de référence (Foundry JS, MIT)
-├── godot-4.2.2/              binaire Godot (pour lancer Open-VTT, sera abandonné)
+├── Cargo.toml, src/          application (main, model, storage, render, app)
+├── docs/superpowers/specs/   document de conception
+├── Open-VTT/                 source de référence (Godot, MIT) — hors dépôt git
+├── adventurer-hud-src/       source de référence (Foundry JS, MIT) — hors dépôt git
+├── godot-4.2.2/              binaire Godot — hors dépôt git
 └── spikes/egui-two-windows/  prototype jetable egui
 ```

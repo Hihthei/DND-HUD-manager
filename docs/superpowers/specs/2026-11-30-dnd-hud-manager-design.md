@@ -1,0 +1,60 @@
+# DND-HUD-manager — Document de conception v1
+
+> Date : 2026-11-30 · Base : rapport de cadrage (`README.md`). Approche A : Rust + egui/eframe 0.37.
+
+## 1. Architecture
+
+Un seul exécutable, un seul état en mémoire, deux fenêtres :
+
+```
+main.rs      lancement (dossier de campagne optionnel en argument)
+model.rs     données de campagne (serde, sans dépendance egui) + règles pures (accroche, pastilles…)
+storage.rs   dossier de campagne : campaign.json + images/ ; écriture atomique
+render.rs    dessin d'une scène (partagé régie / joueurs, filtré par `gm: bool`)
+app.rs       régie (fenêtre principale) + écran joueurs (`show_viewport_immediate`)
+```
+
+- La fenêtre joueurs n'a **aucun état propre** : elle redessine la scène en direct (ou l'instantané figé) avec `gm = false`. Un élément `hidden` n'y est jamais dessiné.
+- Le modèle utilise des types simples (`[f32; 2]`, `[u8; 3]`) pour rester testable et sérialisable sans egui.
+
+## 2. Stockage
+
+Dossier de campagne lisible et versionnable :
+
+```
+MaCampagne/
+├── campaign.json   (toute la campagne, JSON indenté)
+└── images/         (images importées, copiées ici ; chemins relatifs dans le JSON)
+```
+
+- Champs nouveaux toujours en `#[serde(default)]` → les anciennes campagnes restent lisibles.
+- **Sauvegarde automatique** à chaque modification validée (relâchement de la souris / saisie), écriture `campaign.json.tmp` puis renommage (pas de fichier tronqué en cas de coupure).
+
+## 3. Annuler / rétablir
+
+Historique par instantanés de la campagne entière (Ctrl+Z / Ctrl+Y, 200 niveaux). Un instantané est pris quand l'état a changé et qu'aucun bouton de souris n'est enfoncé (un glisser-déposer = une seule étape).
+
+## 4. Modes
+
+- **Préparation** : édition seule, pas de fenêtre joueurs. Les éléments ajoutés sont visibles par défaut.
+- **Session** : ouvre l'écran joueurs. La régie édite la scène en direct ; tout élément **ajouté naît masqué** (règle « Studio OBS »). Écran noir, figer, plein écran sur l'écran n° X.
+
+## 5. Réponses aux questions ouvertes du cadrage
+
+| Question | Décision v1 |
+|---|---|
+| Fiche personnage | Structure 5e (2024) fixe + champs libres. |
+| Gabarits de sorts | Cercle (rayon), cône (longueur = largeur à l'extrémité), ligne (longueur × largeur), cube (côté). **Visibles des joueurs par défaut** (ce sont des « dessins de zone », §2.2 du cadrage), masquables. |
+| Transition entre scènes | Coupe sèche. |
+| Choix du moniteur | Index numérique (egui n'expose pas la liste des écrans). Évolution : lister les moniteurs via winit. |
+| Aperçu « scène suivante » | Rendu en vue joueurs de l'état actuel de la scène suivante, mis à jour en direct. |
+
+## 6. Jalons v1
+
+| Jalon | Contenu |
+|---|---|
+| **M1 Fondations** | Modèle + stockage + autosave + undo ; scènes image/carte ; import d'image ; grille auto (px/case, m/case) ; jetons glisser-déposer avec accroche ; masqué par défaut en session ; écran joueurs, écran noir, figer, plein écran ; liste de scènes, direct + aperçu suivante. |
+| M2 Calques & brouillard | Calques (visible MJ / visible joueurs, propriété « bloque la vue » prévue pour v2) ; zones de salle polygonales ; brouillard manuel révélé par zone + pinceau ; zoom/déplacement de la vue régie. |
+| M3 Outils de table | Règle de mesure ; dessin main levée ; gabarits ; ping. |
+| M4 Combat | Fiches 5e + inventaire ; initiative manuelle ; pastilles d'état (seuils réglables) ; jets contre la mort ; états sur jetons ; rounds + durées d'effets. |
+| M5 Notes MJ & finitions | Notes sur objets et zones ; réglages ; export multiplateforme. |
