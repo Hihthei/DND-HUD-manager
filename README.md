@@ -177,6 +177,7 @@ HUD-DND/
 ├── Cargo.toml, src/          application (main, model, character, combat, fog, drawing, storage, render, sheet, app)
 ├── .github/workflows/        CI (tests 3 OS) et release (exécutables sur tag v*)
 ├── docs/superpowers/specs/   document de conception
+├── assets/                   ressources graphiques du jeu (à trier, à intégrer en v2 — § 10.0)
 ├── Open-VTT/                 source de référence (Godot, MIT) — hors dépôt git
 ├── adventurer-hud-src/       source de référence (Foundry JS, MIT) — hors dépôt git
 ├── godot-4.2.2/              binaire Godot — hors dépôt git
@@ -221,6 +222,13 @@ Ce qui a été livré en v1 diffère du cadrage ci-dessus sur les points suivant
 ## 10. Suite : v2
 
 Objectif de la feuille de route (§ 3) : **vision automatique, initiative automatique, jets cachés MJ.**
+
+> [!NOTE]
+> **Une liste de changements à faire** a été relevée par le MJ en testant la v1 (éléments manquants dans l'application). Elle sera détaillée et priorisée au démarrage de la v2, avant les chantiers ci-dessous.
+
+### 10.0 Assets par défaut
+- Le dossier `assets/` (fourni par le MJ) contient les ressources graphiques du jeu. **Volonté : les inclure dans l'application**, après un tri, sous forme d'une **liste d'assets proposée par défaut dans le mode Préparation** (le « menu de développement »), en plus des images que le MJ importe lui-même.
+- À définir en v2 : tri et catégories, droits d'utilisation de chaque asset, manière de les embarquer (dans l'exécutable ou à côté) et de les versionner.
 
 ### 10.1 Vision automatique (cœur de la v2)
 1. **Format** : ajouter `blocks_view` aux calques et une **portée de vision** (et vision dans le noir) aux fiches ou aux jetons. Rétrocompatible (`serde(default)`).
