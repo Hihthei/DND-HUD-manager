@@ -1,0 +1,5 @@
+target/
+# Sources de référence (dépôts MIT séparés) et binaire Godot : non versionnés ici
+/Open-VTT/
+/adventurer-hud-src/
+/godot-4.2.2/
